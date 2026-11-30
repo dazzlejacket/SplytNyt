@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and retain fractional track durations.
 - Back returns to the edition picker; empty tracklists cannot be applied.
 - Application and installer versions now identify the current build correctly.
+- Opening a project fits the waveform after the window layout is ready.
 
 ### Changed
 

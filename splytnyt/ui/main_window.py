@@ -2090,6 +2090,9 @@ class MainWindow(QMainWindow):
     def _on_peaks_ready(self, result) -> None:
         self._pyramids = result.pyramids
         self.waveform.set_pyramids(self._pyramids)
+        # Project startup can request a fit before the window has its final
+        # width. Fit again once loading finishes and the layout is visible.
+        self.waveform.zoom_to_fit()
         self.waveform.viewport().update()
         if self._auto_smart_split_after_peaks:
             self._auto_smart_split_after_peaks = False
