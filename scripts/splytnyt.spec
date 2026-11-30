@@ -201,7 +201,7 @@ if sys.platform == "darwin":
         icon=None,
         bundle_identifier="io.github.dazzlejacket.splytnyt",
         info_plist={
-            "CFBundleShortVersionString": "0.2.0-beta",
+            "CFBundleShortVersionString": "0.2.1-beta",
             "NSHighResolutionCapable": True,
         },
     )

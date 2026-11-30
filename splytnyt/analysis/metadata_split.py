@@ -314,7 +314,9 @@ def _refine_cut_frame_fine(
     peak_db = float(np.percentile(env_db, 90))
 
     if has_dip and (peak_db - valley_db) >= 8.0:
-        # Build a SilenceRegion around the valley and delegate to place_cut
+        # Place album cuts cleanly in the middle of the quiet valley between
+        # tracks so both the previous song's tail and the next song's opening
+        # (including soft piano/acoustic intros) keep natural breathing space.
         dip_thresh = valley_db + min(6.0, (peak_db - valley_db) * 0.35)
         left = valley_idx
         while left > 0 and env_db[left - 1] <= dip_thresh:
@@ -322,28 +324,10 @@ def _refine_cut_frame_fine(
         right = valley_idx
         while right + 1 < n_steps and env_db[right + 1] <= dip_thresh:
             right += 1
-        region = SilenceRegion(
-            start_frame=w_start + left * step,
-            end_frame=w_start + (right + 1) * step,
-            level_dbfs=valley_db,
-        )
-        res = place_cut(
-            mono,
-            sample_rate,
-            region,
-            choice=placement or PlacementChoice(),
-            floor_dbfs=noise_floor_dbfs,
-            base_frame=w_start,
-        )
-        if not res.rejected and w_start < res.frame < w_end:
-            pre_roll_ms = float(res.details.get("applied_pre_roll_ms", -1000.0))
-            return (
-                int(res.frame),
-                int(res.onset_frame),
-                pre_roll_ms / 1000.0 if pre_roll_ms >= 0 else -1.0,
-                int(res.transition_start),
-                int(res.transition_end),
-            )
+        trans_start = w_start + left * step
+        trans_end = w_start + (right + 1) * step
+        mid_frame = max(1, min(total_frames - 1, (trans_start + trans_end) // 2))
+        return mid_frame, -1, -1.0, trans_start, trans_end
 
     # For gapless transitions, snap to the local minimum energy point inside ±0.8 s
     center = n_steps // 2

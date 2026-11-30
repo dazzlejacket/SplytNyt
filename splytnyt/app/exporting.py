@@ -92,24 +92,57 @@ def is_song(track: Track) -> bool:
 
 
 def export_track_range(project: Project, reader, track: Track, trim: bool = False) -> tuple[int, int]:
-    """The retained source frames, shared by export and its timing preview."""
+    """The retained source frames, shared by export and its timing preview.
+
+    Quiet-edge trimming only operates on the outer edges of each record side
+    (before the first track of a side and after the last track of a side,
+    including side-change space). Interior boundaries between songs on the
+    same side are never trimmed, so natural breathing space and soft openings
+    between tracks are always preserved.
+    """
     if not trim or not is_song(track):
         return track.start_frame, track.end_frame
     from ..analysis.vinyl import trim_quiet_edges
+
+    sorted_tracks = project.sorted_tracks()
+    is_first = bool(sorted_tracks) and track.track_id == sorted_tracks[0].track_id
+    is_last = bool(sorted_tracks) and track.track_id == sorted_tracks[-1].track_id
+
     anchors = project.cache.get("smart_identification", {}).get("diagnostics", {}).get("side_anchors", {})
+    anchored = (
+        track.worklist_id == project.active_worklist_id
+        and track.boundary_placement == "metadata_album"
+    )
+    next_anchor = anchors.get(track.worklist_index + 1, anchors.get(str(track.worklist_index + 1)))
+    side_start = anchors.get(track.worklist_index, anchors.get(str(track.worklist_index)))
+
+    is_side_end = bool(next_anchor and anchored)
+    is_side_start = bool(side_start and anchored)
+
+    trim_start = is_first or is_side_start
+    trim_end = is_last or is_side_end
+    if not trim_start and not trim_end:
+        return track.start_frame, track.end_frame
+
     end = track.end_frame
-    anchored = (track.worklist_id == project.active_worklist_id
-                and track.boundary_placement == "metadata_album")
-    anchor = anchors.get(track.worklist_index + 1, anchors.get(str(track.worklist_index + 1)))
-    if anchor and anchored:
-        side_end = round((float(anchor[0]) + .5) * reader.sample_rate)
+    if is_side_end:
+        # Cut excess side-flip silence while leaving 1.0 s of natural tail breathing room.
+        side_end = round((float(next_anchor[0]) + 1.0) * reader.sample_rate)
         if track.start_frame < side_end < end:
             end = side_end
-    start, end = trim_quiet_edges(reader, track.start_frame, end, reader.sample_rate)
-    side_start = anchors.get(track.worklist_index, anchors.get(str(track.worklist_index)))
+
     # Preserve the acoustically anchored soft opening of a record side.
-    if side_start and anchored:
-        start = track.start_frame
+    if is_side_start:
+        trim_start = False
+
+    start, end = trim_quiet_edges(
+        reader,
+        track.start_frame,
+        end,
+        reader.sample_rate,
+        trim_start=trim_start,
+        trim_end=trim_end,
+    )
     return start, end
 
 

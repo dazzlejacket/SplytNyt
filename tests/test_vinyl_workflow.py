@@ -346,3 +346,41 @@ def test_reversed_vinyl_side_order_is_detected():
     )
     assert out.diagnostics.get('sides_reordered') is True
     assert [t.title for t in out.tracks] == ['B1', 'B2', 'A1', 'A2']
+
+
+def test_trim_never_removes_breathing_space_between_songs_on_same_side(tmp_path):
+    sr = 8000
+    t_song = np.arange(8 * sr) / sr
+    tone1 = 0.05 * np.sin(2 * np.pi * 440 * t_song)
+    # Soft piano-like intro (20 dB quieter than main song) preceded by 1.5s gap
+    soft_intro = 0.004 * np.sin(2 * np.pi * 523 * np.arange(1 * sr) / sr)
+    tone2 = 0.05 * np.sin(2 * np.pi * 660 * np.arange(7 * sr) / sr)
+    # 4s lead-in | Song 1 (8s) | 3s gap | Song 2 (1s soft intro + 7s) | 4s lead-out
+    mono = np.r_[np.zeros(4 * sr), tone1, np.zeros(3 * sr), soft_intro, tone2, np.zeros(4 * sr)]
+    wav_path = tmp_path / 'side_a.wav'
+    sf.write(wav_path, np.column_stack((mono, mono)).astype(np.float32), sr, subtype='FLOAT')
+
+    session = Session()
+    session.import_files([str(wav_path)])
+    cut_frame = int(13.5 * sr)  # middle of the 3s gap between Song 1 and Song 2
+    session.split_at(cut_frame)
+    p = session.project
+    for i, trk in enumerate(p.sorted_tracks(), 1):
+        trk.section_type = 'music'
+        trk.title = f'Song {i}'
+
+    p.export_settings.output_dir = str(tmp_path / 'out')
+    p.export_settings.trim_quiet_edges = True
+    report = export_project(p, p.export_settings)
+
+    assert len(report.files) == 2
+    # Only Song 1 lead-in and Song 2 lead-out should be trimmed; the interior gap & soft intro stay intact!
+    assert len(report.omissions) == 2
+    assert 'Song 1' in report.omissions[0][0] and 'lead-in' in report.omissions[0][1]
+    assert 'Song 2' in report.omissions[1][0] and 'lead-out' in report.omissions[1][1]
+
+    # Song 2 must start at exact cut_frame (keeping 1.5s breathing room + 1s soft intro before tone2)
+    s2_data, _ = sf.read(report.files[1], always_2d=True)
+    # At 1.5s..2.5s inside Song 2, the soft intro must be present!
+    intro_peak = float(np.max(np.abs(s2_data[int(1.6 * sr):int(2.4 * sr)])))
+    assert intro_peak == pytest.approx(0.004, abs=0.0005)

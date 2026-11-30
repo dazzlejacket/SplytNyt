@@ -418,12 +418,12 @@ class ExportDialog(QDialog):
         self.recording_type_combo.currentIndexChanged.connect(self._update_recording_type_state)
         files_layout.addRow("Recording type", self.recording_type_combo)
 
-        self.trim_edges_check = QCheckBox("Trim quiet lead-in and lead-out (incl. side-change space)")
+        self.trim_edges_check = QCheckBox("Trim quiet space before/after each side (keeps space between songs)")
         self.trim_edges_check.setChecked(getattr(settings, "trim_quiet_edges", False))
         self.trim_edges_check.setToolTip(
-            "For vinyl / tape rips: trims quiet edges and side-change space from exported "
-            "copies, keeping 150 ms before and 500 ms after audible content. Every omission "
-            "is reported; the source and project retain all audio."
+            "For vinyl / tape rips: trims quiet space before the first song and after the last "
+            "song of each side (including side-change space), while leaving natural breathing "
+            "space between songs on the same side untouched. Every omission is reported."
         )
         files_layout.addRow("", self.trim_edges_check)
 
