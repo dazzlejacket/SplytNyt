@@ -250,17 +250,21 @@ def _detect_content_span(features: CoarseFeatures) -> tuple[float, float]:
     p75 = float(np.percentile(rms, 75))
     thresh = min(p75 - 18.0, max(p10 + 6.0, -52.0))
 
+    # A needle-drop click is not the beginning of the album. Require a
+    # sustained level, while keeping one coarse hop as a safety margin.
+    from scipy.ndimage import median_filter
+    sustained = median_filter(rms, size=3, mode="nearest")
     start_idx = 0
     max_lead = min(rms.size - 1, int(round(45.0 / features.hop_seconds)))
     for i in range(max_lead):
-        if rms[i] > thresh:
+        if sustained[i] > thresh:
             start_idx = max(0, i - 1)
             break
 
     end_idx = rms.size - 1
     min_tail = max(start_idx + 1, rms.size - int(round(45.0 / features.hop_seconds)))
     for i in range(rms.size - 1, min_tail, -1):
-        if rms[i] > thresh:
+        if sustained[i] > thresh:
             end_idx = min(rms.size - 1, i + 1)
             break
 
@@ -440,14 +444,25 @@ def split_album_with_metadata(
 
     for sb_k in side_breaks:
         est_s = t_start + cum_before[sb_k] * global_alpha
-        win = 50.0
-        lo = features.index_of(max(t_start + 15.0, est_s - win))
-        hi = features.index_of(min(t_end - 15.0, est_s + win))
+        alt_est_s = None
+        if len(side_breaks) == 1:
+            side1_d = sum(durs[:sb_k])
+            side2_d = sum(durs[sb_k:])
+            if abs(side1_d - side2_d) >= 20.0:
+                alt_est_s = t_start + side2_d * global_alpha
+        win = min(180.0, max(50.0, (content_span - sum_durs) / max(1, len(side_breaks)) + 25.0))
+        lo_s = min(est_s, alt_est_s) - win if alt_est_s is not None else est_s - win
+        hi_s = max(est_s, alt_est_s) + win if alt_est_s is not None else est_s + win
+        lo = features.index_of(max(t_start + 15.0, lo_s))
+        hi = features.index_of(min(t_end - 15.0, hi_s))
         if hi > lo + 2:
             # Side flip almost always has a deep energy dip / silence
             idx_grid = np.arange(lo, hi)
             times = (idx_grid + 0.5) * features.hop_seconds
             prior = np.exp(-0.5 * ((times - est_s) / (win * 0.65)) ** 2)
+            if alt_est_s is not None:
+                alt_prior = np.exp(-0.5 * ((times - alt_est_s) / (win * 0.65)) ** 2)
+                prior = np.maximum(prior, alt_prior)
             # Strongly favor deep quiet stretches at a vinyl side flip
             sb_score = (2.0 * dip_norm[lo:hi] + 0.3 * nov_combined[lo:hi]) * (0.4 + 0.6 * prior)
             best_i = lo + int(np.argmax(sb_score))
@@ -462,14 +477,22 @@ def split_album_with_metadata(
                 v_lo = max(lo, best_i - 30)
                 v_hi = min(hi, best_i + 30)
                 valley_i = v_lo + int(np.argmin(rms_smooth[v_lo:v_hi]))
-                gap_thresh = float(rms_smooth[valley_i]) + 7.0
+                # Groove noise can be tens of dB above the digital silence
+                # during the flip. Include that noise in the gap estimate.
+                gap_thresh = min(
+                    float(np.percentile(features.rms_db, 75)) - 18.0,
+                    float(rms_smooth[valley_i]) + 30.0,
+                )
                 g_l = valley_i
                 while g_l > lo and rms_smooth[g_l - 1] <= gap_thresh:
                     g_l -= 1
                 g_r = valley_i
                 # Require sustained music level (>= 3s median above threshold) so a single
                 # vinyl needle-drop thump in the run-in groove does not end the side-flip gap early.
-                music_thresh = max(float(rms_smooth[valley_i]) + 11.0, float(np.percentile(features.rms_db, 50)) - 14.0)
+                # Preserve very soft side openings: the rise above the flip's
+                # own floor is safer than demanding normal album loudness.
+                # This can retain run-in noise, which must be reviewed by ear.
+                music_thresh = min(gap_thresh, float(rms_smooth[valley_i]) + 10.0)
                 while g_r + 1 < hi:
                     ahead_hi = min(hi, g_r + 7)
                     if float(np.median(features.rms_db[g_r + 1:ahead_hi])) >= music_thresh:
@@ -478,6 +501,32 @@ def split_album_with_metadata(
                 side_anchors[sb_k] = (
                     g_l * features.hop_seconds,
                     (g_r + 1) * features.hop_seconds,
+                )
+
+    # Detect if a 2-sided vinyl LP was recorded Side B first, then Side A.
+    sides_reordered = False
+    if len(side_breaks) == 1 and side_breaks[0] in side_anchors:
+        sb_k = side_breaks[0]
+        gap_l, gap_r = side_anchors[sb_k]
+        side1_dur = sum(durs[:sb_k])
+        side2_dur = sum(durs[sb_k:])
+        obs1 = max(1.0, gap_l - t_start)
+        obs2 = max(1.0, t_end - gap_r)
+        if abs(side1_dur - side2_dur) >= 20.0 and side1_dur > 0 and side2_dur > 0:
+            err_normal = abs(obs1 / side1_dur - 1.0) + abs(obs2 / side2_dur - 1.0)
+            err_swapped = abs(obs1 / side2_dur - 1.0) + abs(obs2 / side1_dur - 1.0)
+            max_swapped_err = max(abs(obs1 / side2_dur - 1.0), abs(obs2 / side1_dur - 1.0))
+            if err_swapped < err_normal - 0.04 and max_swapped_err <= 0.06:
+                first_side_label = items[0].set_number or "A"
+                second_side_label = items[sb_k].set_number or "B"
+                items = items[sb_k:] + items[:sb_k]
+                durs = durs[sb_k:] + durs[:sb_k]
+                new_sb_k = len(items) - sb_k
+                side_anchors = {new_sb_k: (gap_l, gap_r)}
+                sides_reordered = True
+                outcome.notes.append(
+                    f"Detected reversed vinyl side order (Side {second_side_label} recorded "
+                    f"before Side {first_side_label}); aligned tracks to the recorded order."
                 )
 
     # Compute expected boundary timestamp for every interior cut k in 1..N-1
@@ -517,6 +566,7 @@ def split_album_with_metadata(
         "global_speed_ratio": round(global_alpha, 4),
         "side_speeds": side_speeds,
         "side_anchors": {k: (round(a, 2), round(b, 2)) for k, (a, b) in side_anchors.items()},
+        "sides_reordered": sides_reordered,
     }
 
     # Refine each interior boundary k = 1..N-1 using actual audio

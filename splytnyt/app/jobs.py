@@ -28,8 +28,8 @@ import numpy as np
 #: Analysis chunk length in seconds.
 CHUNK_SECONDS = 30.0
 #: Overlap between chunks, in seconds, so a boundary near a chunk edge is
-#: still detected correctly.
-CHUNK_OVERLAP_SECONDS = 1.0
+#: still detected correctly (must exceed novelty PERSISTENCE_WINDOW_SECONDS).
+CHUNK_OVERLAP_SECONDS = 4.0
 
 ProgressCallback = Optional[Callable[[float, str], None]]
 
@@ -177,7 +177,13 @@ class AnalysisJob(Job):
             merge_suggestions,
             novelty_suggestion,
         )
-        from ..analysis.silence import analyse_noise_floor, find_silence_regions
+        from ..analysis.silence import (
+            DEFAULT_FRAME_FRAMES,
+            DEFAULT_HOP_FRAMES,
+            analyse_noise_floor_from_levels,
+            find_silence_regions_from_levels,
+            frame_levels,
+        )
         from ..audio.timeline import build_reader
 
         started = time.time()
@@ -186,61 +192,44 @@ class AnalysisJob(Job):
 
         reader = build_reader(self.project)
         try:
-            hop = 512
-            chunk_frames = int(CHUNK_SECONDS * sample_rate)
+            hop = DEFAULT_HOP_FRAMES
+            frame_len = DEFAULT_FRAME_FRAMES
+            # Align chunk size to a multiple of hop so the global level curve
+            # has exact frame-to-hop alignment without chunk-edge seams.
+            chunk_hops = max(1, int(round(CHUNK_SECONDS * sample_rate / hop)))
+            chunk_frames = chunk_hops * hop
             overlap_frames = int(CHUNK_OVERLAP_SECONDS * sample_rate)
 
             total = self.project.total_frames()
-            regions = []
+            level_chunks: list[np.ndarray] = []
             novelty_items = []
-            noise_floor = -70.0
-            threshold = -55.0
             position = 0
-            first_chunk = True
+            duration = total / float(sample_rate)
+            edge = max(
+                1,
+                int(
+                    min(persistence_window_seconds(), duration * 0.1)
+                    * sample_rate
+                ),
+            )
 
             while position < total:
                 self.check_cancelled()
                 end = min(total, position + chunk_frames)
-                signal = reader.read(position, end - position)
+                # Read an extra frame_len - hop tail so frame_levels covers every
+                # hop in [position, end) seamlessly across chunk boundaries.
+                lvl_read_end = min(total, end + frame_len - hop)
+                signal = reader.read(position, lvl_read_end - position)
                 if signal.size:
                     mono = signal.mean(axis=1).astype(np.float32, copy=False)
-                else:
-                    mono = np.zeros(0, dtype=np.float32)
+                    chunk_lvls = frame_levels(mono, frame_len, hop)
+                    expected_hops = max(1, (end - position) // hop)
+                    if chunk_lvls.size > expected_hops:
+                        chunk_lvls = chunk_lvls[:expected_hops]
+                    level_chunks.append(chunk_lvls)
 
-                if first_chunk:
-                    profile = analyse_noise_floor(mono, sample_rate)
-                    noise_floor = profile.noise_floor_dbfs
-                    threshold = profile.threshold_dbfs
-                    first_chunk = False
-                else:
-                    # Re-estimate from this chunk as well. The threshold
-                    # keeps the stricter (higher) value, so quiet passages
-                    # in a noisy source are not over-detected. The noise
-                    # floor keeps the *lower* value: it is the quietest
-                    # material in the recording, and a chunk that happens
-                    # to contain nothing but loud music says nothing about
-                    # it.
-                    profile = analyse_noise_floor(mono, sample_rate)
-                    noise_floor = min(noise_floor, profile.noise_floor_dbfs)
-                    threshold = max(threshold, profile.threshold_dbfs)
-
-                local = find_silence_regions(
-                    mono,
-                    sample_rate,
-                    threshold_dbfs=threshold,
-                    min_silence_seconds=preset.min_silence_seconds,
-                )
-                for region in local:
-                    regions.append(
-                        type(region)(
-                            start_frame=region.start_frame + position,
-                            end_frame=region.end_frame + position,
-                            level_dbfs=region.level_dbfs,
-                        )
-                    )
-
-                # Musical-change detection on this chunk (with overlap so a
-                # change on the chunk edge is not lost).
+                # Musical-change detection on this chunk (with generous overlap
+                # so persistence checks never clip a chunk boundary).
                 read_start = max(0, position - overlap_frames)
                 read_end = min(total, end + overlap_frames)
                 context = reader.read(read_start, read_end - read_start)
@@ -252,30 +241,12 @@ class AnalysisJob(Job):
                         curve, hop, sample_rate, self.sensitivity, shapes=shapes
                     )
                     context_start = read_start
-                    duration = total / float(sample_rate)
-                    edge = max(
-                        1,
-                        int(
-                            min(persistence_window_seconds(), duration * 0.1)
-                            * sample_rate
-                        ),
-                    )
                     for frame, strength in peaks:
                         absolute = context_start + frame
                         if absolute <= position or absolute >= end:
                             continue
                         # The start and the end of the recording are not cuts.
                         if absolute <= edge or absolute >= total - edge:
-                            continue
-                        # A change peak at the edge of a detected silence is
-                        # the same event; the silence wins.
-                        margin = max(1, int(0.5 * sample_rate))
-                        if any(
-                            region.start_frame + position - margin
-                            <= absolute
-                            <= region.end_frame + position + margin
-                            for region in local
-                        ):
                             continue
                         novelty_items.append(novelty_suggestion(absolute, strength, preset))
 
@@ -286,13 +257,69 @@ class AnalysisJob(Job):
                         f"Analysing {position / max(1, sample_rate) / 60:.1f} min",
                     )
 
+            # Pass 1b: global noise floor and silence detection over the entire
+            # recording at once (no threshold ratcheting, no chunk-edge seams).
+            all_levels = (
+                np.concatenate(level_chunks)
+                if level_chunks
+                else np.zeros(0, dtype=np.float32)
+            )
+            profile = analyse_noise_floor_from_levels(all_levels, sample_rate, hop_frames=hop)
+            noise_floor = profile.noise_floor_dbfs
+            threshold = profile.threshold_dbfs
+            # Bridge brief vinyl clicks/pops (<= 0.35s) inside quiet gaps on
+            # long recordings so one side-flip or track gap is not split in two.
+            bridge_s = 0.35 if duration >= 60.0 else 0.0
+            regions = find_silence_regions_from_levels(
+                all_levels,
+                sample_rate,
+                total_frames=total,
+                threshold_dbfs=threshold,
+                min_silence_seconds=preset.min_silence_seconds,
+                frame_frames=frame_len,
+                hop_frames=hop,
+                bridge_seconds=bridge_s,
+            )
+            # On full-length recordings (> 30s), silence touching the very start
+            # (lead-in) or very end (lead-out) is not an interior track boundary.
+            if duration > 30.0 and regions:
+                lead_margin = int(1.0 * sample_rate)
+                regions = [
+                    r for r in regions
+                    if r.start_frame > lead_margin and r.end_frame < total - lead_margin
+                ]
+
             regions.sort(key=lambda region: region.start_frame)
             suggestions = self._place_boundaries(
                 reader, regions, sample_rate, noise_floor, place_cut, preset, total
             )
-            # A musical change that a quiet stretch already accounts for is
-            # the same event twice.
+            # Filter novelty peaks that sit in quiet/groove-noise stretches or
+            # right next to a detected silence gap (intro/outro transitions).
+            if all_levels.size > 0 and novelty_items:
+                quiet_nov_thresh = threshold + 6.0
+                filtered_nov = []
+                for item in novelty_items:
+                    h_idx = min(all_levels.size - 1, max(0, item.frame // hop))
+                    w_lo = max(0, h_idx - int(1.0 * sample_rate / hop))
+                    w_hi = min(all_levels.size, h_idx + int(1.0 * sample_rate / hop) + 1)
+                    if float(np.median(all_levels[w_lo:w_hi])) < quiet_nov_thresh:
+                        continue
+                    filtered_nov.append(item)
+                novelty_items = filtered_nov
+
             novelty_items = filter_redundant_novelties(novelty_items, regions, sample_rate)
+            if duration >= 120.0 and regions and novelty_items:
+                # On long albums with clear silence gaps, a musical-change blip
+                # shortly after a silence gap is almost always an intro->verse
+                # shift rather than a second track boundary.
+                post_gap_guard = int(12.0 * sample_rate)
+                novelty_items = [
+                    item for item in novelty_items
+                    if not any(
+                        region.end_frame <= item.frame <= region.end_frame + post_gap_guard
+                        for region in regions
+                    )
+                ]
             suggestions.extend(novelty_items)
 
             merged = merge_suggestions(suggestions, sample_rate, preset)

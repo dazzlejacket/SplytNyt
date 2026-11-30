@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "splytnyt"
-version = "0.1.0b1"
+version = "0.2.0b1"
 description = "Local-first splitting and tagging of long audio recordings"
 readme = "README.md"
 requires-python = ">=3.11"

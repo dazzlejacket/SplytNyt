@@ -40,7 +40,7 @@ MANAGEABLE_SECTIONS = ("applause", "speech", "dialogue")
 #: The section types that count as a song for the songs-focused profile.
 #: A track that holds named component songs counts too, even when the
 #: track itself was typed as something else, because the song is in there.
-SONG_SECTION_TYPES = ("musical_number",)
+SONG_SECTION_TYPES = ("musical_number", "music")
 
 
 def write_submarkers(project: Project, path: str) -> str:
@@ -89,6 +89,28 @@ def is_song(track: Track) -> bool:
     if track.section_type in SONG_SECTION_TYPES:
         return True
     return bool(getattr(track, "components", []))
+
+
+def export_track_range(project: Project, reader, track: Track, trim: bool = False) -> tuple[int, int]:
+    """The retained source frames, shared by export and its timing preview."""
+    if not trim or not is_song(track):
+        return track.start_frame, track.end_frame
+    from ..analysis.vinyl import trim_quiet_edges
+    anchors = project.cache.get("smart_identification", {}).get("diagnostics", {}).get("side_anchors", {})
+    end = track.end_frame
+    anchored = (track.worklist_id == project.active_worklist_id
+                and track.boundary_placement == "metadata_album")
+    anchor = anchors.get(track.worklist_index + 1, anchors.get(str(track.worklist_index + 1)))
+    if anchor and anchored:
+        side_end = round((float(anchor[0]) + .5) * reader.sample_rate)
+        if track.start_frame < side_end < end:
+            end = side_end
+    start, end = trim_quiet_edges(reader, track.start_frame, end, reader.sample_rate)
+    side_start = anchors.get(track.worklist_index, anchors.get(str(track.worklist_index)))
+    # Preserve the acoustically anchored soft opening of a record side.
+    if side_start and anchored:
+        start = track.start_frame
+    return start, end
 
 
 def preview_profile(project: Project, profile: str = "complete") -> dict:
@@ -156,6 +178,7 @@ class ExportReport:
     m3u_path: str = ""
     checksum_path: str = ""
     submarker_path: str = ""
+    artwork_path: str = ""
     gain_description: str = ""
     gain_feasible: bool = True
     loudness_lufs: float = 0.0
@@ -192,6 +215,8 @@ class ExportReport:
             lines.append(f"M3U playlist: {self.m3u_path}")
         if self.checksum_path:
             lines.append(f"Checksums: {self.checksum_path}")
+        if self.artwork_path:
+            lines.append(f"Album artwork: {self.artwork_path}")
         if self.verified:
             lines.append(f"Verified: {self.verification_note}")
         return "\n".join(lines)
@@ -388,7 +413,8 @@ def export_project(
     report.container = settings.container
 
     # ---- select tracks -------------------------------------------------
-    tracks = project.sorted_tracks()
+    from copy import deepcopy
+    tracks = deepcopy(project.sorted_tracks())
     if track_ids is not None:
         wanted = set(track_ids)
         tracks = [track for track in tracks if track.track_id in wanted]
@@ -425,6 +451,41 @@ def export_project(
                 "No musical numbers were detected, so the songs-focused export "
                 "would have produced nothing. Use the complete export instead."
             )
+
+    if getattr(settings, "trim_quiet_edges", False):
+        from ..audio.timeline import TimelineReader
+        from ..audio.decode import AudioSource
+
+        opened = []
+        trimmed_frames = 0
+        try:
+            for source in project.sources:
+                opened.append((source, AudioSource(source.path)))
+            reader = TimelineReader(opened)
+            for track in tracks:
+                if cancelled():
+                    report.cancelled = True
+                    return report
+                if not is_song(track):
+                    continue
+                start, end = export_track_range(project, reader, track, trim=True)
+                for a, b, edge in ((track.start_frame, start, "lead-in"),
+                                   (end, track.end_frame, "lead-out")):
+                    if b > a:
+                        trimmed_frames += b - a
+                        report.omissions.append((track.title, (
+                            f"Quiet {edge}: {frames_to_timestamp(a, reader.sample_rate)}"
+                            f" to {frames_to_timestamp(b, reader.sample_rate)}"
+                            f" ({(b-a)/reader.sample_rate:.3f}s); review by ear"
+                        )))
+                track.start_frame, track.end_frame = start, end
+            report.notes.append(
+                f"Quiet-edge trimming left out {trimmed_frames / reader.sample_rate:.3f}s "
+                "from export copies. The source and project retain all audio."
+            )
+        finally:
+            for _, source in opened:
+                source.close()
 
     for track in tracks:
         manageable = track.section_type in MANAGEABLE_SECTIONS
@@ -549,18 +610,16 @@ def export_project(
                 measured = measure_parts(measured_parts)
                 report.loudness_lufs = measured.integrated_lufs
                 report.true_peak_dbtp = measured.true_peak_dbtp
-                from ..audio.gain import plan_shared_gain
+                from ..audio.gain import plan_shared_gain, plan_fixed_gain
 
                 plan = plan_shared_gain(
                     measured,
                     settings.loudness_target_lufs,
                     settings.true_peak_ceiling_dbtp,
                 )
-                report.gain_description = (
-                    f"shared gain {plan.gain_db:+.1f} dB "
-                    f"(program {measured.integrated_lufs:.1f} LUFS, "
-                    f"peak {measured.true_peak_dbtp:.1f} dBTP)"
-                )
+                if settings.gain_mode == "shared":
+                    plan = plan_fixed_gain(measured, settings.shared_gain_db,
+                                           settings.true_peak_ceiling_dbtp)
                 report.gain_feasible = plan.feasible
                 if not plan.feasible:
                     report.warnings.append(plan.reason)
@@ -577,6 +636,11 @@ def export_project(
                 else:
                     shared_gain_db = plan.gain_db
                 gain = _db_to_linear(shared_gain_db)
+                report.gain_description = (
+                    f"shared gain {shared_gain_db:+.1f} dB "
+                    f"(program {measured.integrated_lufs:.1f} LUFS, "
+                    f"peak {measured.true_peak_dbtp:.1f} dBTP)"
+                )
 
         elif settings.gain_mode == "per_track":
             from ..audio.gain import plan_per_track_gain
@@ -623,6 +687,16 @@ def export_project(
         writer = writers.get(settings.container)
         if writer is None:
             raise ValueError(f"Unknown container: {settings.container}")
+
+        artwork_path = (
+            (getattr(settings, "artwork_path", "") or "").strip()
+            or (project.metadata.artwork_path or "").strip()
+        )
+        if artwork_path and not os.path.isfile(artwork_path):
+            report.warnings.append(
+                f"Album artwork file was not found and was skipped: {artwork_path}"
+            )
+            artwork_path = ""
 
         total_items = len(items)
         for index, item in enumerate(items):
@@ -671,7 +745,14 @@ def export_project(
                 report.notes.append(f"{os.path.basename(item.path)}: {note}")
 
             if settings.write_tags:
-                _write_tags(settings.container, result.path, project, item.track, item.track_number)
+                _write_tags(
+                    settings.container,
+                    result.path,
+                    project,
+                    item.track,
+                    item.track_number,
+                    artwork_path=artwork_path,
+                )
 
         # ---- continuous + CUE -------------------------------------------
         if settings.mode == "continuous" and not report.cancelled:
@@ -703,23 +784,34 @@ def export_project(
             if processor is not None:
                 report.notes.extend(processor.notes())
             report.files.append(continuous_path)
+            if settings.write_tags:
+                _write_tags(
+                    settings.container,
+                    continuous_path,
+                    project,
+                    None,
+                    0,
+                    artwork_path=artwork_path,
+                )
 
             if settings.include_cue:
                 from ..audio.encode import CueTrack
 
                 cue_tracks = []
+                cue_cursor = 0
                 for item in items:
                     eff = project.effective_metadata(item.track)
                     cue_tracks.append(
                         CueTrack(
                             title=item.title,
-                            start_frame=item.track.start_frame,
-                            end_frame=item.track.end_frame,
+                            start_frame=cue_cursor,
+                            end_frame=cue_cursor + item.frames,
                             artist=eff.artist,
                             album=eff.album or project.name,
                             track_number=item.track_number,
                         )
                     )
+                    cue_cursor += item.frames
                 cue_path = os.path.join(output_dir, "program.cue")
                 write_cue(
                     cue_path,
@@ -736,6 +828,28 @@ def export_project(
                 report.notes.append(
                     "CUE timecodes are quantised to 75 frames per second; the residual "
                     "error is at most 13.3 ms and is not corrected in the sheet."
+                )
+
+        # ---- album artwork copy -----------------------------------------
+        if artwork_path and not report.cancelled and report.files:
+            import shutil
+
+            ext = os.path.splitext(artwork_path)[1].lower() or ".jpg"
+            cover_dest = os.path.join(output_dir, f"cover{ext}")
+            if (
+                os.path.abspath(artwork_path) != os.path.abspath(cover_dest)
+                and not path_tools.path_conflicts_with_sources(cover_dest, source_paths)
+            ):
+                shutil.copy2(artwork_path, cover_dest)
+            report.artwork_path = cover_dest
+            if settings.write_tags and settings.container in ("flac", "mp3"):
+                report.notes.append(
+                    f"Embedded album artwork ({os.path.basename(artwork_path)}) into "
+                    f"exported {settings.container.upper()} files and saved {os.path.basename(cover_dest)}."
+                )
+            else:
+                report.notes.append(
+                    f"Saved album artwork alongside the export as {os.path.basename(cover_dest)}."
                 )
 
         # ---- M3U --------------------------------------------------------
@@ -854,26 +968,44 @@ def _sanitise_filename(name: str) -> str:
     return safe_filename(name, fallback="track")
 
 
-def _write_tags(container: str, path: str, project: Project, track: Track, number: int) -> None:
-    extra = {"TRACKNUMBER": str(number)}
-    if track.title:
+def _write_tags(
+    container: str,
+    path: str,
+    project: Project,
+    track: Optional[Track],
+    number: int,
+    artwork_path: str = "",
+) -> None:
+    extra: dict[str, str] = {}
+    if number > 0:
+        extra["TRACKNUMBER"] = str(number)
+    if track is not None and track.title:
         extra.setdefault("TITLE", track.title)
     tags = build_tags(project, track, extra)
-    if not tags:
+    effective_art = (
+        (track.metadata.artwork_path if track is not None else "")
+        or artwork_path
+        or project.metadata.artwork_path
+        or ""
+    ).strip()
+    if effective_art and not os.path.isfile(effective_art):
+        effective_art = ""
+    if not tags and not effective_art:
         return
     try:
         if container == "flac":
             from ..audio.tags.flac import write_vorbis_comments
 
-            write_vorbis_comments(path, tags)
+            write_vorbis_comments(path, tags, artwork_path=effective_art)
         elif container == "mp3":
             from ..audio.tags.id3v2 import write_id3v2
 
-            write_id3v2(path, tags)
+            write_id3v2(path, tags, artwork_path=effective_art)
         else:
             from ..audio.tags.riff import write_riff_info
 
-            write_riff_info(path, tags)
+            if tags:
+                write_riff_info(path, tags)
     except Exception as exc:
         raise RuntimeError(f"Could not write tags to {os.path.basename(path)}: {exc}") from exc
 

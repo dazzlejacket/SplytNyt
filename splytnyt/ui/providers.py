@@ -509,6 +509,10 @@ class ProviderLookupDialog(QDialog):
                 WorklistItem(
                     title=title,
                     duration_hint=duration,
+                    set_number=(
+                        (self._tracks[row].set_number or self._tracks[row].side)
+                        if row < len(self._tracks) else ""
+                    ),
                     notes=(notes_item.text() if notes_item else "").strip(),
                     position=len(items) + 1,
                 )

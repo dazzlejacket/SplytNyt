@@ -110,6 +110,11 @@ def plan_shared_gain(
     return _plan(measured, target_lufs, ceiling_dbtp, "shared")
 
 
+def plan_fixed_gain(measured: LoudnessResult, gain_db: float, ceiling_dbtp: float) -> GainPlan:
+    """Plan the explicit shared gain entered by the user, with peak protection."""
+    return _plan(measured, measured.integrated_lufs + gain_db, ceiling_dbtp, "shared")
+
+
 def plan_per_track_gain(
     measured: LoudnessResult, target_lufs: float, ceiling_dbtp: float
 ) -> GainPlan:

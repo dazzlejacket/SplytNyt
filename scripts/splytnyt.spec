@@ -53,6 +53,7 @@ hiddenimports = [
     "splytnyt.analysis.medley",
     "splytnyt.analysis.align",
     "splytnyt.analysis.metadata_split",
+    "splytnyt.analysis.vinyl",
     "splytnyt.metadata.references",
     "splytnyt.metadata.musicbrainz",
     "splytnyt.metadata.setlistfm",
@@ -139,26 +140,27 @@ a = Analysis(
     optimize=1,
 )
 
-# Pin the C/C++ runtime to the versions shipped with Qt/Python. Otherwise
-# PyInstaller can pick incompatible DLLs from unrelated tools on PATH.
-import PySide6
-qt_dir = os.path.dirname(PySide6.__file__)
-runtime_sources = {
-    "msvcp140.dll": os.path.join(qt_dir, "MSVCP140.dll"),
-    "vcruntime140.dll": os.path.join(sys.base_prefix, "vcruntime140.dll"),
-    "vcruntime140_1.dll": os.path.join(sys.base_prefix, "vcruntime140_1.dll"),
-    "ucrtbase.dll": os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "ucrtbase.dll"),
-}
-# ICU from Poppler/Conda has versioned exports and cannot satisfy Qt's
-# imports from the Windows ICU API. Let Windows resolve its system ICU.
-a.binaries = [(name, source, kind) for name, source, kind in a.binaries
-              if name.lower() not in ("icuuc.dll", "icudt78.dll")]
-a.binaries = [
-    (name, runtime_sources.get(name.lower(), source), kind)
-    if name.lower() in runtime_sources and os.path.isfile(runtime_sources[name.lower()])
-    else (name, source, kind)
-    for name, source, kind in a.binaries
-]
+# Pin the C/C++ runtime to the versions shipped with Qt/Python on Windows.
+# Otherwise PyInstaller can pick incompatible DLLs from unrelated tools on PATH.
+if sys.platform == "win32":
+    import PySide6
+    qt_dir = os.path.dirname(PySide6.__file__)
+    runtime_sources = {
+        "msvcp140.dll": os.path.join(qt_dir, "MSVCP140.dll"),
+        "vcruntime140.dll": os.path.join(sys.base_prefix, "vcruntime140.dll"),
+        "vcruntime140_1.dll": os.path.join(sys.base_prefix, "vcruntime140_1.dll"),
+        "ucrtbase.dll": os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "ucrtbase.dll"),
+    }
+    # ICU from Poppler/Conda has versioned exports and cannot satisfy Qt's
+    # imports from the Windows ICU API. Let Windows resolve its system ICU.
+    a.binaries = [(name, source, kind) for name, source, kind in a.binaries
+                  if name.lower() not in ("icuuc.dll", "icudt78.dll")]
+    a.binaries = [
+        (name, runtime_sources.get(name.lower(), source), kind)
+        if name.lower() in runtime_sources and os.path.isfile(runtime_sources[name.lower()])
+        else (name, source, kind)
+        for name, source, kind in a.binaries
+    ]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
@@ -191,3 +193,15 @@ coll = COLLECT(
     upx_exclude=[],
     name="SplytNyt",
 )
+
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name="SplytNyt.app",
+        icon=None,
+        bundle_identifier="io.github.dazzlejacket.splytnyt",
+        info_plist={
+            "CFBundleShortVersionString": "0.2.0-beta",
+            "NSHighResolutionCapable": True,
+        },
+    )

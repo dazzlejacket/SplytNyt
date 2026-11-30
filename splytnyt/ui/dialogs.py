@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QTabWidget,
     QTextBrowser,
@@ -204,6 +206,87 @@ class ReferenceDialog(QDialog):
         )
 
 
+class _CoverArtWorker(QThread):
+    """Downloads album cover art from Cover Art Archive off the UI thread."""
+
+    fetched = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, release_id: str, dest_dir: str, parent=None) -> None:
+        super().__init__(parent)
+        self._release_id = release_id
+        self._dest_dir = dest_dir
+
+    def run(self) -> None:
+        try:
+            from ..metadata.musicbrainz import fetch_cover_art
+
+            path = fetch_cover_art(self._release_id, self._dest_dir)
+            self.fetched.emit(path)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ExportProgressDialog(QDialog):
+    """Clear visual feedback while an export job is running."""
+
+    cancel_requested = Signal()
+
+    def __init__(
+        self,
+        container: str,
+        output_dir: str,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Exporting...")
+        self.setModal(False)
+        self.setMinimumWidth(440)
+        self.setWindowFlag(Qt.WindowCloseButtonHint, False)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        self.heading_label = QLabel(f"Exporting {container.upper()} files...")
+        self.heading_label.setProperty("heading", True)
+        layout.addWidget(self.heading_label)
+
+        self.dest_label = QLabel(output_dir)
+        self.dest_label.setProperty("hint", True)
+        self.dest_label.setWordWrap(True)
+        layout.addWidget(self.dest_label)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        layout.addWidget(self.progress_bar)
+
+        self.status_label = QLabel("Starting export...")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.cancel_button = QPushButton("Cancel export")
+        self.cancel_button.clicked.connect(self._on_cancel)
+        btn_row.addWidget(self.cancel_button)
+        layout.addLayout(btn_row)
+
+    def _on_cancel(self) -> None:
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.setText("Cancelling...")
+        self.status_label.setText("Cancelling export...")
+        self.cancel_requested.emit()
+
+    def update_progress(self, fraction: float, message: str) -> None:
+        pct = int(max(0.0, min(1.0, fraction)) * 100)
+        self.progress_bar.setValue(pct)
+        if message:
+            self.status_label.setText(message)
+
+
 class ExportDialog(QDialog):
     """Export options.
 
@@ -212,10 +295,21 @@ class ExportDialog(QDialog):
     the explicit trade-off when a target cannot be met under the ceiling.
     """
 
-    def __init__(self, settings: ExportSettings, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        settings: ExportSettings,
+        parent: Optional[QWidget] = None,
+        *,
+        recording_mode: str = "",
+        musicbrainz_release_id: str = "",
+        artwork_cache_dir: str = "",
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(580)
+        self._mb_release_id = (musicbrainz_release_id or "").strip()
+        self._artwork_cache_dir = artwork_cache_dir
+        self._cover_worker: Optional[_CoverArtWorker] = None
 
         layout = QVBoxLayout(self)
         tabs = QTabWidget()
@@ -224,6 +318,7 @@ class ExportDialog(QDialog):
         # ---- files ----------------------------------------------------
         files = QWidget()
         files_layout = QFormLayout(files)
+        self._files_layout = files_layout
 
         dir_row = QHBoxLayout()
         self.dir_edit = QLineEdit(settings.output_dir)
@@ -245,7 +340,14 @@ class ExportDialog(QDialog):
         self.container_combo.addItem("WAV (uncompressed)", "wav")
         self.container_combo.addItem("MP3 (lossy)", "mp3")
         self.container_combo.setCurrentIndex(max(0, self.container_combo.findData(settings.container)))
+        self.container_combo.currentIndexChanged.connect(self._update_format_state)
         files_layout.addRow("Format", self.container_combo)
+
+        self.mp3_bitrate = QComboBox()
+        for rate in (128, 160, 192, 256, 320):
+            self.mp3_bitrate.addItem(f"{rate} kbit/s", rate)
+        self.mp3_bitrate.setCurrentIndex(max(0, self.mp3_bitrate.findData(settings.mp3_bitrate_kbps)))
+        files_layout.addRow("MP3 quality", self.mp3_bitrate)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("Separate track files", "separate")
@@ -253,25 +355,103 @@ class ExportDialog(QDialog):
         self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(settings.mode)))
         files_layout.addRow("Layout", self.mode_combo)
 
+        # ---- album artwork --------------------------------------------
+        art_container = QWidget()
+        art_outer = QHBoxLayout(art_container)
+        art_outer.setContentsMargins(0, 0, 0, 0)
+        art_outer.setSpacing(8)
+
+        self.artwork_preview = QLabel()
+        self.artwork_preview.setFixedSize(44, 44)
+        self.artwork_preview.setAlignment(Qt.AlignCenter)
+        self.artwork_preview.setStyleSheet(
+            "border: 1px solid #555; border-radius: 3px; color: #888; font-size: 10px;"
+        )
+        self.artwork_preview.setText("No art")
+        art_outer.addWidget(self.artwork_preview)
+
+        art_right = QVBoxLayout()
+        art_right.setContentsMargins(0, 0, 0, 0)
+        art_right.setSpacing(4)
+        art_row = QHBoxLayout()
+        art_row.setContentsMargins(0, 0, 0, 0)
+        self.artwork_edit = QLineEdit(getattr(settings, "artwork_path", "") or "")
+        self.artwork_edit.setPlaceholderText("Optional cover image (PNG or JPG)")
+        self.artwork_edit.textChanged.connect(self._refresh_artwork_preview)
+        art_row.addWidget(self.artwork_edit, 1)
+
+        self.artwork_browse_btn = QPushButton("Choose...")
+        self.artwork_browse_btn.clicked.connect(self._choose_artwork)
+        art_row.addWidget(self.artwork_browse_btn)
+
+        self.artwork_fetch_btn = QPushButton("Fetch cover")
+        self.artwork_fetch_btn.setToolTip(
+            "Download front cover art from Cover Art Archive for the matched MusicBrainz release."
+        )
+        self.artwork_fetch_btn.setVisible(bool(self._mb_release_id))
+        self.artwork_fetch_btn.clicked.connect(self._fetch_cover_art)
+        art_row.addWidget(self.artwork_fetch_btn)
+
+        self.artwork_clear_btn = QPushButton("Clear")
+        self.artwork_clear_btn.clicked.connect(lambda: self.artwork_edit.setText(""))
+        art_row.addWidget(self.artwork_clear_btn)
+        art_right.addLayout(art_row)
+
+        self.artwork_hint = QLabel("")
+        self.artwork_hint.setProperty("hint", True)
+        self.artwork_hint.setWordWrap(True)
+        art_right.addWidget(self.artwork_hint)
+
+        art_outer.addLayout(art_right, 1)
+        files_layout.addRow("Album artwork", art_container)
+
+        # ---- recording-type specific export options -------------------
+        self.recording_type_combo = QComboBox()
+        self.recording_type_combo.addItem("Album / Vinyl", "album")
+        self.recording_type_combo.addItem("Live concert", "concert")
+        self.recording_type_combo.addItem("Musical theatre", "theater")
+        self.recording_type_combo.addItem("Show all options", "all")
+        initial_type = self._initial_recording_type(recording_mode, settings)
+        self.recording_type_combo.setCurrentIndex(
+            max(0, self.recording_type_combo.findData(initial_type))
+        )
+        self.recording_type_combo.currentIndexChanged.connect(self._update_recording_type_state)
+        files_layout.addRow("Recording type", self.recording_type_combo)
+
+        self.trim_edges_check = QCheckBox("Trim quiet lead-in and lead-out (incl. side-change space)")
+        self.trim_edges_check.setChecked(getattr(settings, "trim_quiet_edges", False))
+        self.trim_edges_check.setToolTip(
+            "For vinyl / tape rips: trims quiet edges and side-change space from exported "
+            "copies, keeping 150 ms before and 500 ms after audible content. Every omission "
+            "is reported; the source and project retain all audio."
+        )
+        files_layout.addRow("", self.trim_edges_check)
+
+        self.section_combo = QComboBox()
+        self.section_combo.addItem("Keep applause / banter as its own track", "keep_as_own")
+        self.section_combo.addItem("Attach applause / banter to the previous track", "attach_previous")
+        self.section_combo.addItem("Attach applause / banter to the next track", "attach_next")
+        self.section_combo.addItem("Omit applause / banter from this export", "omit")
+        files_layout.addRow("Applause / banter", self.section_combo)
+
         self.profile_combo = QComboBox()
         self.profile_combo.addItem(
-            "Complete performance (every section, no audio lost)", "complete"
+            "Complete performance (keep every section)", "complete"
         )
         self.profile_combo.addItem(
-            "Songs only (the musical numbers; everything else is reported)", "songs"
+            "Musical numbers only (omit dialogue; report exclusions)", "songs"
         )
         self.profile_combo.setToolTip(
-            "The complete export keeps every stretch of the recording. The songs "
-            "export writes only the musical numbers and reports every exclusion, "
-            "so you can see what is being left out."
+            "Complete export keeps every stretch of the recording. Musical numbers only "
+            "writes just the songs and reports every excluded section."
         )
         self.profile_combo.setCurrentIndex(
             max(0, self.profile_combo.findData(getattr(settings, "export_profile", "complete")))
         )
-        files_layout.addRow("What to export", self.profile_combo)
+        files_layout.addRow("Theatre export", self.profile_combo)
 
         self.submarker_check = QCheckBox(
-            "Write the songs found inside a number as submarkers"
+            "Write songs inside medleys as submarkers (submarkers.json)"
         )
         self.submarker_check.setChecked(bool(getattr(settings, "export_submarkers", False)))
         self.submarker_check.setToolTip(
@@ -280,24 +460,11 @@ class ExportDialog(QDialog):
         )
         files_layout.addRow("", self.submarker_check)
 
-        self.section_combo = QComboBox()
-        self.section_combo.addItem("Keep every section as it is (default)", "keep_as_own")
-        self.section_combo.addItem("Attach applause / talk to the previous track", "attach_previous")
-        self.section_combo.addItem("Attach applause / talk to the next track", "attach_next")
-        self.section_combo.addItem("Omit applause / talk from this export", "omit")
-        files_layout.addRow("Applause / banter", self.section_combo)
-
         self.selected_only_check = QCheckBox("Export only the track selected in the table")
         self.selected_only_check.setToolTip(
             "Leave unticked to export the whole project."
         )
         files_layout.addRow("", self.selected_only_check)
-
-        self.mp3_bitrate = QComboBox()
-        for rate in (128, 160, 192, 256, 320):
-            self.mp3_bitrate.addItem(f"{rate} kbit/s", rate)
-        self.mp3_bitrate.setCurrentIndex(max(0, self.mp3_bitrate.findData(settings.mp3_bitrate_kbps)))
-        files_layout.addRow("MP3 quality", self.mp3_bitrate)
 
         tabs.addTab(files, "Files")
 
@@ -313,6 +480,13 @@ class ExportDialog(QDialog):
         self.gain_combo.setCurrentIndex(max(0, self.gain_combo.findData(settings.gain_mode)))
         self.gain_combo.currentIndexChanged.connect(self._update_level_state)
         levels_layout.addRow("Level handling", self.gain_combo)
+
+        self.shared_gain_spin = QDoubleSpinBox()
+        self.shared_gain_spin.setRange(-60.0, 40.0)
+        self.shared_gain_spin.setSingleStep(0.5)
+        self.shared_gain_spin.setSuffix(" dB")
+        self.shared_gain_spin.setValue(settings.shared_gain_db)
+        levels_layout.addRow("Shared gain", self.shared_gain_spin)
 
         self.target_spin = QDoubleSpinBox()
         self.target_spin.setRange(-40.0, -5.0)
@@ -363,11 +537,11 @@ class ExportDialog(QDialog):
         extras = QWidget()
         extras_layout = QFormLayout(extras)
 
-        self.tags_check = QCheckBox("Write tags (title, artist, album, ...)")
+        self.tags_check = QCheckBox("Write tags and embedded artwork (title, artist, album, cover)")
         self.tags_check.setChecked(settings.write_tags)
         extras_layout.addRow("", self.tags_check)
 
-        self.cue_check = QCheckBox("Write a CUE sheet with the continuous file")
+        self.cue_check = QCheckBox("Write a CUE sheet")
         self.cue_check.setChecked(settings.include_cue)
         extras_layout.addRow("", self.cue_check)
 
@@ -394,9 +568,25 @@ class ExportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        self._update_format_state()
+        self._update_recording_type_state()
         self._update_level_state()
+        self._refresh_artwork_preview()
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _initial_recording_type(recording_mode: str, settings: ExportSettings) -> str:
+        mode = (recording_mode or "").strip().lower()
+        if mode in ("album", "vinyl"):
+            return "album"
+        if mode == "concert":
+            return "concert"
+        if mode in ("theater", "theatre", "broadway"):
+            return "theater"
+        if getattr(settings, "export_submarkers", False) or getattr(settings, "export_profile", "complete") == "songs":
+            return "theater"
+        return "album"
+
     def _choose_directory(self) -> None:
         directory = QFileDialog.getExistingDirectory(
             self, "Choose the output folder", self.dir_edit.text()
@@ -404,12 +594,103 @@ class ExportDialog(QDialog):
         if directory:
             self.dir_edit.setText(directory)
 
+    def _choose_artwork(self) -> None:
+        start_dir = os.path.dirname(self.artwork_edit.text().strip()) or self.dir_edit.text().strip()
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose album artwork",
+            start_dir,
+            "Images (*.jpg *.jpeg *.png *.webp *.bmp);;All files (*)",
+        )
+        if path:
+            self.artwork_edit.setText(path)
+
+    def _fetch_cover_art(self) -> None:
+        if not self._mb_release_id:
+            return
+        if self._cover_worker is not None and self._cover_worker.isRunning():
+            return
+        dest_dir = self._artwork_cache_dir or self.dir_edit.text().strip() or os.path.expanduser("~")
+        self.artwork_fetch_btn.setEnabled(False)
+        self.artwork_fetch_btn.setText("Fetching...")
+        self.artwork_hint.setText("Downloading cover art from Cover Art Archive...")
+        worker = _CoverArtWorker(self._mb_release_id, dest_dir, self)
+        self._cover_worker = worker
+        worker.fetched.connect(self._on_cover_fetched)
+        worker.failed.connect(self._on_cover_failed)
+        worker.start()
+
+    def _on_cover_fetched(self, path: str) -> None:
+        self.artwork_fetch_btn.setEnabled(True)
+        self.artwork_fetch_btn.setText("Fetch cover")
+        self.artwork_edit.setText(path)
+        self.artwork_hint.setText("Fetched front cover from Cover Art Archive.")
+
+    def _on_cover_failed(self, message: str) -> None:
+        self.artwork_fetch_btn.setEnabled(True)
+        self.artwork_fetch_btn.setText("Fetch cover")
+        self.artwork_hint.setText(message)
+
+    def _refresh_artwork_preview(self) -> None:
+        path = self.artwork_edit.text().strip()
+        if path and os.path.isfile(path):
+            pix = QPixmap(path)
+            if not pix.isNull():
+                self.artwork_preview.setPixmap(
+                    pix.scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                )
+            else:
+                self.artwork_preview.setPixmap(QPixmap())
+                self.artwork_preview.setText("Invalid")
+        else:
+            self.artwork_preview.setPixmap(QPixmap())
+            self.artwork_preview.setText("No art")
+        self._update_artwork_hint()
+
+    def _update_artwork_hint(self) -> None:
+        path = self.artwork_edit.text().strip()
+        container = self.container_combo.currentData()
+        if not path:
+            self.artwork_hint.setText("")
+        elif not os.path.isfile(path):
+            self.artwork_hint.setText("Image file not found.")
+        elif container in ("flac", "mp3"):
+            self.artwork_hint.setText(
+                f"Will embed into each {container.upper()} file and save cover image in the output folder."
+            )
+        else:
+            self.artwork_hint.setText(
+                "WAV does not embed cover art; image will be saved alongside exported files."
+            )
+
+    def _update_format_state(self) -> None:
+        container = self.container_combo.currentData()
+        self._files_layout.setRowVisible(self.mp3_bitrate, container == "mp3")
+        self._update_artwork_hint()
+
+    def _update_recording_type_state(self) -> None:
+        rec_type = self.recording_type_combo.currentData()
+        show_all = rec_type == "all"
+        self._files_layout.setRowVisible(
+            self.trim_edges_check, show_all or rec_type == "album"
+        )
+        self._files_layout.setRowVisible(
+            self.section_combo, show_all or rec_type == "concert"
+        )
+        self._files_layout.setRowVisible(
+            self.profile_combo, show_all or rec_type == "theater"
+        )
+        self._files_layout.setRowVisible(
+            self.submarker_check, show_all or rec_type == "theater"
+        )
+
     def _update_level_state(self) -> None:
         mode = self.gain_combo.currentData()
         enabled = mode in ("shared", "loudness", "per_track")
-        self.target_spin.setEnabled(enabled)
         self.ceiling_spin.setEnabled(enabled)
         self.limiter_check.setEnabled(enabled)
+        self.shared_gain_spin.setEnabled(mode == "shared")
+        self.target_spin.setEnabled(mode in ("loudness", "per_track"))
 
     def _request_measurement(self) -> None:
         parent = self.parent()
@@ -427,23 +708,41 @@ class ExportDialog(QDialog):
         settings.filename_template = self.template_edit.text().strip() or "{n:02d} {title}"
         settings.container = self.container_combo.currentData()
         settings.mode = self.mode_combo.currentData()
+        settings.artwork_path = self.artwork_edit.text().strip()
         settings.gain_mode = self.gain_combo.currentData()
+        settings.shared_gain_db = self.shared_gain_spin.value()
         settings.loudness_target_lufs = self.target_spin.value()
         settings.true_peak_ceiling_dbtp = self.ceiling_spin.value()
         settings.allow_limiter = self.limiter_check.isChecked()
         settings.replaygain = self.replaygain_check.isChecked()
+        rec_type = self.recording_type_combo.currentData()
+        settings.trim_quiet_edges = (
+            self.trim_edges_check.isChecked()
+            if rec_type in ("album", "all")
+            else False
+        )
         settings.mp3_bitrate_kbps = self.mp3_bitrate.currentData()
         settings.write_tags = self.tags_check.isChecked()
         settings.include_cue = self.cue_check.isChecked()
         settings.include_m3u = self.m3u_check.isChecked()
         settings.include_info = self.info_check.isChecked()
         settings.include_checksums = self.checksum_check.isChecked()
-        settings.export_profile = self.profile_combo.currentData()
-        settings.export_submarkers = self.submarker_check.isChecked()
+        settings.export_profile = (
+            self.profile_combo.currentData()
+            if rec_type in ("theater", "all")
+            else "complete"
+        )
+        settings.export_submarkers = (
+            self.submarker_check.isChecked()
+            if rec_type in ("theater", "all")
+            else False
+        )
         return settings
 
     def section_policy(self) -> str:
-        return self.section_combo.currentData()
+        if self.recording_type_combo.currentData() in ("concert", "all"):
+            return self.section_combo.currentData()
+        return "keep_as_own"
 
 
 class MetadataDialog(QDialog):

@@ -505,6 +505,8 @@ class ExportSettings:
     true_peak_ceiling_dbtp: float = -1.0
     allow_limiter: bool = False
     replaygain: bool = False
+    # Trim only export copies; the project and source timeline retain all audio.
+    trim_quiet_edges: bool = False
     # Encoding.
     mp3_bitrate_kbps: int = 192
     mp3_vbr: bool = False

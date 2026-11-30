@@ -113,8 +113,17 @@ def analyse_noise_floor(
     actually is.
     """
     levels = frame_levels(signal, frame_frames, hop_frames)
+    return analyse_noise_floor_from_levels(levels, sample_rate, hop_frames=hop_frames)
+
+
+def analyse_noise_floor_from_levels(
+    levels: np.ndarray,
+    sample_rate: int,
+    hop_frames: int = DEFAULT_HOP_FRAMES,
+) -> NoiseProfile:
+    """Estimate the noise floor and detection threshold from a precomputed level curve."""
     if levels.size == 0:
-        return NoiseProfile(-70.0, -60.0, "empty signal")
+        return NoiseProfile(-70.0, -60.0, "empty signal", sample_rate=int(sample_rate or 44100))
 
     floor = _local_noise_floor(levels, hop_frames, sample_rate)
     programme = float(np.percentile(levels, 90))
@@ -175,13 +184,49 @@ def find_silence_regions(
     if signal.size == 0:
         return []
     levels = frame_levels(signal, frame_frames, hop_frames)
-    if levels.size == 0:
+    return find_silence_regions_from_levels(
+        levels,
+        sample_rate,
+        total_frames=signal.size,
+        threshold_dbfs=threshold_dbfs,
+        min_silence_seconds=min_silence_seconds,
+        min_silence_frames=min_silence_frames,
+        frame_frames=frame_frames,
+        hop_frames=hop_frames,
+    )
+
+
+def find_silence_regions_from_levels(
+    levels: np.ndarray,
+    sample_rate: int,
+    total_frames: int,
+    threshold_dbfs: float,
+    min_silence_seconds: float = 0.35,
+    min_silence_frames: Optional[int] = None,
+    frame_frames: int = DEFAULT_FRAME_FRAMES,
+    hop_frames: int = DEFAULT_HOP_FRAMES,
+    bridge_seconds: float = 0.0,
+) -> list[SilenceRegion]:
+    """Find silence regions from a precomputed global level curve.
+
+    When ``bridge_seconds > 0``, isolated short impulses (such as a vinyl
+    needle click inside a quiet gap or side-flip) shorter than
+    ``bridge_seconds`` are bridged so they do not split one gap into two.
+    """
+    if levels.size == 0 or total_frames <= 0:
         return []
 
     if min_silence_frames is None:
         min_silence_frames = int(round(min_silence_seconds * sample_rate))
 
     quiet = levels < threshold_dbfs
+    if bridge_seconds > 0.0 and quiet.size > 2:
+        from scipy.ndimage import binary_closing
+
+        bridge_hops = max(1, int(round(bridge_seconds * sample_rate / max(1, hop_frames))))
+        # Close brief non-quiet impulses (e.g. needle clicks) inside quiet spans.
+        quiet = binary_closing(quiet, structure=np.ones(bridge_hops + 2, dtype=bool))
+
     regions: list[SilenceRegion] = []
     context_frames = max(1, int(LOCAL_CONTEXT_SECONDS * sample_rate / max(1, hop_frames)))
     start: Optional[int] = None
@@ -189,7 +234,7 @@ def find_silence_regions(
         if is_quiet and start is None:
             start = index
         elif not is_quiet and start is not None:
-            region = _make_region(start, index, levels, hop_frames, frame_frames, signal.size)
+            region = _make_region(start, index, levels, hop_frames, frame_frames, total_frames)
             if (
                 region is not None
                 and region.frames() >= min_silence_frames
@@ -198,7 +243,7 @@ def find_silence_regions(
                 regions.append(region)
             start = None
     if start is not None:
-        region = _make_region(start, len(quiet), levels, hop_frames, frame_frames, signal.size)
+        region = _make_region(start, len(quiet), levels, hop_frames, frame_frames, total_frames)
         if (
             region is not None
             and region.frames() >= min_silence_frames

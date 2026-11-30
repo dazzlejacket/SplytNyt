@@ -73,6 +73,7 @@ from . import theme
 from .dialogs import (
     AboutDialog,
     ExportDialog,
+    ExportProgressDialog,
     MetadataDialog,
     ReferenceDialog,
     RefinePreviewDialog,
@@ -537,8 +538,8 @@ class MainWindow(QMainWindow):
         self.play_previous_button.clicked.connect(self.play_previous_ending)
         self.preview_export_button = QPushButton("Preview exported start")
         self.preview_export_button.setToolTip(
-            "Play from the exact frame the next track is exported from, so you "
-            "hear what the file will start with."
+            "Audition the retained start after export trims, at the source "
+            "playback level. Export gain is applied when writing the files."
         )
         self.preview_export_button.clicked.connect(self.preview_exported_start)
         adv_play.addWidget(self.play_next_button, 0, 0)
@@ -905,8 +906,11 @@ class MainWindow(QMainWindow):
         self._action(review_bar, "Refine", None, self.refine_boundaries)
 
         export_bar = self._group_toolbar("Export")
-        self._action(export_bar, "Export tracks", "Ctrl+E", self.export_project,
-                    icon=QStyle.SP_DialogSaveButton)
+        self._export_progress_dialog = None
+        self._export_action = self._action(
+            export_bar, "Export tracks", "Ctrl+E", self.export_project,
+            icon=QStyle.SP_DialogSaveButton
+        )
         self._action(export_bar, "Markers", None, self.export_markers)
 
     def _group_toolbar(self, title: str) -> QToolBar:
@@ -1299,13 +1303,7 @@ class MainWindow(QMainWindow):
                          f"Playing the end of {track.title or 'the previous track'}")
 
     def preview_exported_start(self) -> None:
-        """Play the first moments of the file the next track is exported as.
-
-        The export writes exactly the frames of the track, so the file
-        starts at the track's first frame. Hearing those first moments is
-        the only way to know whether the track starts on the note or with
-        the tail of the song before it.
-        """
+        """Audition the retained export start, at the source playback level."""
         frame = self._current_boundary()
         if frame is None:
             self.session.status("Select a boundary first.")
@@ -1315,11 +1313,18 @@ class MainWindow(QMainWindow):
             self.session.status("There is no track after this cut.")
             return
         rate = self.session.project.sample_rate() or 44100
-        length = int(min(3.0, max(0.2, track.frames / rate)) * rate)
+        start, end = track.start_frame, track.end_frame
+        if self._reader is not None:
+            from ..app.exporting import export_track_range
+            start, end = export_track_range(
+                self.session.project, self._reader, track,
+                trim=self.session.project.export_settings.trim_quiet_edges,
+            )
+        length = min(end-start, int(3.0 * rate))
         self._play_range(
-            track.start_frame,
-            track.start_frame + length,
-            f"Playing the exported start of {track.title or 'the next track'}",
+            start,
+            start + length,
+            f"Previewing the exported start of {track.title or 'the next track'} at source level",
         )
 
     def play_selected_track(self) -> None:
@@ -2032,23 +2037,39 @@ class MainWindow(QMainWindow):
         runner.cancelled.connect(self._on_job_cancelled)
         runner.start()
 
+    def _finish_export_visuals(self) -> None:
+        dlg = getattr(self, "_export_progress_dialog", None)
+        if dlg is not None:
+            dlg.close()
+            self._export_progress_dialog = None
+        act = getattr(self, "_export_action", None)
+        if act is not None:
+            act.setEnabled(True)
+            act.setText("Export tracks")
+
     def _on_job_progress(self, fraction: float, message: str) -> None:
         self.progress_bar.setValue(int(max(0.0, min(1.0, fraction)) * 100))
         self.status_label.setText(message)
+        dlg = getattr(self, "_export_progress_dialog", None)
+        if dlg is not None:
+            dlg.update_progress(fraction, message)
 
     def _on_job_success(self, job, result, on_success) -> None:
         self.progress_bar.setVisible(False)
+        self._finish_export_visuals()
         self._runner = None
         if on_success is not None:
             on_success(result)
 
     def _on_job_failed(self, message: str) -> None:
         self.progress_bar.setVisible(False)
+        self._finish_export_visuals()
         self._runner = None
         QMessageBox.critical(self, "Job failed", message)
 
     def _on_job_cancelled(self) -> None:
         self.progress_bar.setVisible(False)
+        self._finish_export_visuals()
         self._runner = None
         self.session.status("Cancelled.")
 
@@ -2442,11 +2463,22 @@ class MainWindow(QMainWindow):
         worklist = dialog.worklist()
         if worklist is None:
             return
-        self.session.add_worklist(worklist)
-        self.session.status(
-            f"Added {len(worklist.items)} track(s) from {worklist.provider}. "
-            "Use 'Align with the tracklist' to match them to the audio."
-        )
+        if self.session.project.sources and any(i.duration_hint > 0 for i in worklist.items):
+            from ..metadata.identify import IdentificationResult, KIND_ALBUM
+            self.run_smart_split(identification=IdentificationResult(
+                recording_kind=KIND_ALBUM,
+                artist=dialog.artist_edit.text().strip(),
+                title=worklist.name,
+                provider=worklist.provider,
+                confidence=0.70,
+                worklist=worklist,
+            ))
+        else:
+            self.session.add_worklist(worklist)
+            self.session.status(
+                f"Added {len(worklist.items)} track(s) from {worklist.provider}. "
+                "Use 'Align with the tracklist' to match them to the audio."
+            )
 
     def lookup_concert(self) -> None:
         dialog = ProviderLookupDialog("concert", self)
@@ -2464,11 +2496,34 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Export
     # ------------------------------------------------------------------
+    def _export_context(self) -> tuple[str, str]:
+        project = self.session.project
+        rec_mode = ""
+        mb_release_id = ""
+        wl = project.active_worklist()
+        if wl is not None:
+            rec_mode = wl.mode or ""
+            if (wl.provider or "").lower() == "musicbrainz" and wl.provider_id:
+                mb_release_id = wl.provider_id
+        if not rec_mode:
+            rec_mode = str(
+                project.cache.get("smart_identification", {}).get("recording_kind", "")
+            )
+        return rec_mode, mb_release_id
+
     def export_project(self) -> None:
         if not self.session.project.tracks:
             QMessageBox.information(self, "Export", "There is nothing to export yet.")
             return
-        dialog = ExportDialog(self.session.project.export_settings, self)
+        rec_mode, mb_release_id = self._export_context()
+        artwork_cache = os.path.join(self._app_data_dir(), "artwork")
+        dialog = ExportDialog(
+            self.session.project.export_settings,
+            self,
+            recording_mode=rec_mode,
+            musicbrainz_release_id=mb_release_id,
+            artwork_cache_dir=artwork_cache,
+        )
         if dialog.exec() != ExportDialog.Accepted:
             return
         settings = dialog.values()
@@ -2492,6 +2547,15 @@ class MainWindow(QMainWindow):
             track_ids=track_ids,
             section_policy=dialog.section_policy(),
         )
+        progress_dlg = ExportProgressDialog(settings.container, settings.output_dir, self)
+        progress_dlg.cancel_requested.connect(job.cancel)
+        self._export_progress_dialog = progress_dlg
+        act = getattr(self, "_export_action", None)
+        if act is not None:
+            act.setEnabled(False)
+            act.setText("Exporting...")
+        progress_dlg.show()
+        self.session.status(f"Exporting {settings.container.upper()} to {settings.output_dir}...")
         self._run_job(job, self._on_export_done)
 
     def _on_export_done(self, report) -> None:
@@ -2499,10 +2563,19 @@ class MainWindow(QMainWindow):
         self.session.status(f"Export finished in {report.elapsed_seconds:.1f} s")
         box = QMessageBox(self)
         box.setWindowTitle("Export complete")
-        box.setText("The export finished.")
+        box.setText(f"Exported {len(report.files)} file(s) in {report.elapsed_seconds:.1f} s.")
         box.setInformativeText(message)
         box.setDetailedText(message)
+        open_btn = None
+        if report.output_dir and os.path.isdir(report.output_dir):
+            open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Ok)
         box.exec()
+        if open_btn is not None and box.clickedButton() == open_btn:
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl.fromLocalFile(report.output_dir))
 
     def measure_for_dialog(self, dialog: ExportDialog) -> None:
         """Measure the programme and fill the export dialog with the numbers."""
@@ -2533,11 +2606,13 @@ class MainWindow(QMainWindow):
         self._run_job(job, lambda measured: self._on_measured(dialog, measured))
 
     def _on_measured(self, dialog: ExportDialog, measured) -> None:
-        from ..audio.gain import plan_shared_gain
+        from ..audio.gain import plan_shared_gain, plan_fixed_gain
 
         target = dialog.target_spin.value()
         ceiling = dialog.ceiling_spin.value()
         plan = plan_shared_gain(measured, target, ceiling)
+        if dialog.gain_combo.currentData() == "shared":
+            plan = plan_fixed_gain(measured, dialog.shared_gain_spin.value(), ceiling)
         if plan.feasible:
             text = (
                 f"<b>Measured:</b> {measured.integrated_lufs:.1f} LUFS integrated, "

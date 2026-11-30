@@ -496,3 +496,87 @@ def parse_event_setlist(setlist_text: str) -> list[TrackCandidate]:
 def api_key_or_none() -> Optional[str]:
     """MusicBrainz needs no key; this exists so both providers look alike."""
     return None
+
+
+COVER_ART_ARCHIVE_ROOT = "https://coverartarchive.org"
+
+
+def fetch_cover_art(
+    release_id: str,
+    dest_dir: str,
+    release_group_id: str = "",
+    timeout: float = 20.0,
+) -> str:
+    """Download front cover art from Cover Art Archive for a MusicBrainz release.
+
+    Tries the specific release first, then falls back to its release group
+    (looking up the release-group MBID from MusicBrainz if not supplied).
+    Returns the saved image file path, or raises :class:`ProviderError`.
+    """
+    import os
+    import urllib.error
+    import urllib.request
+
+    from . import ProviderError
+    from .base import user_agent
+
+    rel_id = (release_id or "").strip()
+    rg_id = (release_group_id or "").strip()
+    if not rel_id and not rg_id:
+        raise ProviderError("No MusicBrainz release ID is available to fetch cover art.")
+
+    urls: list[str] = []
+    if rel_id:
+        urls.append(f"{COVER_ART_ARCHIVE_ROOT}/release/{rel_id}/front-500")
+        urls.append(f"{COVER_ART_ARCHIVE_ROOT}/release/{rel_id}/front")
+
+    if not rg_id and rel_id:
+        try:
+            mb = MusicBrainzProvider()
+            data = mb.client.get_json(
+                f"{API_ROOT}/release/{rel_id}",
+                params={"inc": "release-groups", "fmt": "json"},
+            )
+            rg_id = str((data.get("release-group") or {}).get("id") or "").strip()
+        except Exception:
+            rg_id = ""
+
+    if rg_id:
+        urls.append(f"{COVER_ART_ARCHIVE_ROOT}/release-group/{rg_id}/front-500")
+        urls.append(f"{COVER_ART_ARCHIVE_ROOT}/release-group/{rg_id}/front")
+
+    last_error = "No front cover art was found on Cover Art Archive."
+    for url in urls:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": user_agent()},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = resp.read()
+                content_type = (resp.headers.get("Content-Type") or "").lower()
+            if not data or len(data) < 64:
+                continue
+            if data[:8] == b"\x89PNG\r\n\x1a\n" or "png" in content_type:
+                ext = ".png"
+            elif data[:2] == b"\xff\xd8" or "jpeg" in content_type or "jpg" in content_type:
+                ext = ".jpg"
+            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                ext = ".webp"
+            else:
+                ext = ".jpg"
+            os.makedirs(dest_dir, exist_ok=True)
+            stem = rel_id or rg_id
+            out_path = os.path.join(dest_dir, f"cover-{stem}{ext}")
+            with open(out_path, "wb") as handle:
+                handle.write(data)
+            return out_path
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                continue
+            last_error = f"Cover Art Archive returned HTTP {exc.code}."
+        except Exception as exc:
+            last_error = f"Could not reach Cover Art Archive: {exc}"
+
+    raise ProviderError(last_error)
