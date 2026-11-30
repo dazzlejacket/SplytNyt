@@ -65,12 +65,12 @@ def trim_quiet_edges(
     if (trim_start and not head_active.size) or (trim_end and not tail_active.size):
         return start, end
     a = (
-        max(start, start + int(head_active[0]) * step - round(.300 * sr))
+        max(start, start + int(head_active[0]) * step - round(.180 * sr))
         if trim_start
         else start
     )
     b = (
-        min(end, tail_start + (int(tail_active[-1]) + 1) * step + round(.650 * sr))
+        min(end, tail_start + (int(tail_active[-1]) + 1) * step + round(.500 * sr))
         if trim_end
         else end
     )

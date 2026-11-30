@@ -570,7 +570,16 @@ def export_project(
     try:
         items: list[ExportItem] = []
         taken_paths: list[str] = []
-        for number, track in enumerate(effective_tracks, start=1):
+        explicit_nums = [
+            int(getattr(t.metadata, "track_number", 0) or 0)
+            for t in effective_tracks
+        ]
+        use_explicit_numbers = (
+            all(n > 0 for n in explicit_nums)
+            and len(set(explicit_nums)) == len(explicit_nums)
+        )
+        for index_num, track in enumerate(effective_tracks, start=1):
+            number = int(track.metadata.track_number) if use_explicit_numbers else index_num
             parts = builder.parts_for(track.start_frame, track.end_frame)
             frames = sum(end - start for _, start, end in parts)
             effective_meta = project.effective_metadata(track)
@@ -618,6 +627,9 @@ def export_project(
                     f"Track {number} ({context['title']}) spans a gap between source files; "
                     "the gap is preserved as silence in the exported audio."
                 )
+
+        if use_explicit_numbers:
+            items.sort(key=lambda item: item.track_number)
 
         # How much audio this export actually contains. The complete profile
         # tiles the whole timeline, so this is the length of the recording;

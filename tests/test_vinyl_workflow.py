@@ -346,6 +346,7 @@ def test_reversed_vinyl_side_order_is_detected():
     )
     assert out.diagnostics.get('sides_reordered') is True
     assert [t.title for t in out.tracks] == ['B1', 'B2', 'A1', 'A2']
+    assert [t.track_number for t in out.tracks] == [3, 4, 1, 2]
 
 
 def test_trim_never_removes_breathing_space_between_songs_on_same_side(tmp_path):

@@ -1541,6 +1541,9 @@ class Session:
                 art = str(getattr(item, "artist", "") or getattr(item, "recognized_artist", "") or "").strip()
                 if art:
                     track.metadata.artist = art
+                trk_num = int(getattr(item, "track_number", 0) or 0)
+                if trk_num > 0:
+                    track.metadata.track_number = trk_num
                 new_tracks.append(track)
 
             if new_tracks or locked:

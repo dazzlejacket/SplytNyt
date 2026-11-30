@@ -54,6 +54,7 @@ class PlannedTrack:
     transition_start: int = -1
     transition_end: int = -1
     worklist_index: int = -1
+    track_number: int = 0
     reasons: list[str] = field(default_factory=list)
     notes: str = ""
     recognized_artist: str = ""
@@ -314,9 +315,9 @@ def _refine_cut_frame_fine(
     peak_db = float(np.percentile(env_db, 90))
 
     if has_dip and (peak_db - valley_db) >= 8.0:
-        # Place album cuts cleanly in the middle of the quiet valley between
-        # tracks so both the previous song's tail and the next song's opening
-        # (including soft piano/acoustic intros) keep natural breathing space.
+        # Locate the quiet gap floor and walk forward to the VERY FIRST
+        # sustained note (including soft piano/acoustic intros), then place
+        # the cut with a small 180 ms breathing room before that first note.
         dip_thresh = valley_db + min(6.0, (peak_db - valley_db) * 0.35)
         left = valley_idx
         while left > 0 and env_db[left - 1] <= dip_thresh:
@@ -326,6 +327,29 @@ def _refine_cut_frame_fine(
             right += 1
         trans_start = w_start + left * step
         trans_end = w_start + (right + 1) * step
+
+        gap_floor = float(np.percentile(env_db[left:right + 1], 25))
+        note_thresh = min(peak_db - 6.0, gap_floor + 8.0)
+        first_note_idx = -1
+        for i in range(valley_idx, n_steps - 2):
+            if (
+                env_db[i] >= note_thresh
+                and env_db[i + 1] >= note_thresh
+                and env_db[i + 2] >= note_thresh
+            ):
+                first_note_idx = i
+                break
+
+        pre_roll_s = 0.180
+        pre_roll_frames = int(round(pre_roll_s * sample_rate))
+        valley_frame = w_start + valley_idx * step
+        if first_note_idx >= 0:
+            onset_frame = w_start + first_note_idx * step
+            cut_frame = max(valley_frame, onset_frame - pre_roll_frames)
+            cut_frame = max(1, min(total_frames - 1, cut_frame))
+            applied_pre = max(0.0, (onset_frame - cut_frame) / float(sample_rate))
+            return cut_frame, onset_frame, round(applied_pre, 3), trans_start, trans_end
+
         mid_frame = max(1, min(total_frames - 1, (trans_start + trans_end) // 2))
         return mid_frame, -1, -1.0, trans_start, trans_end
 
@@ -768,6 +792,7 @@ def split_album_with_metadata(
                 transition_start=int(meta.get("trans_start", -1)),
                 transition_end=int(meta.get("trans_end", -1)),
                 worklist_index=idx,
+                track_number=int(item.position or 0),
                 reasons=reasons,
                 notes=item.notes,
                 recognized_artist=rec_artist,
