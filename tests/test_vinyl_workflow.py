@@ -122,17 +122,14 @@ def test_trim_preserves_anchored_soft_side_opening(tmp_path):
 
 def test_lookup_preserves_vinyl_sides_and_export_controls():
     os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
-    from PySide6.QtWidgets import QApplication, QTableWidgetItem
+    from PySide6.QtWidgets import QApplication
     from splytnyt.ui.providers import ProviderLookupDialog
     from splytnyt.ui.dialogs import ExportDialog
     from splytnyt.metadata import TrackCandidate
     from splytnyt.core.model import ExportSettings
     app=QApplication.instance() or QApplication([])
     dialog=ProviderLookupDialog('album')
-    dialog._tracks=[TrackCandidate(title='Song A',side='A'),TrackCandidate(title='Song B',side='B')]
-    dialog.track_table.setRowCount(2)
-    for row,t in enumerate(dialog._tracks):
-        dialog.track_table.setItem(row,1,QTableWidgetItem(t.title))
+    dialog._on_tracks_ready([TrackCandidate(title='Song A',side='A'),TrackCandidate(title='Song B',side='B')])
     assert [i.set_number for i in dialog.worklist().items]==['A','B']
     export=ExportDialog(ExportSettings(shared_gain_db=12,trim_quiet_edges=True,gain_mode='shared'))
     assert export.values().shared_gain_db==12
@@ -171,15 +168,18 @@ def test_album_lookup_runs_metadata_split_for_imported_audio(monkeypatch):
     from splytnyt.ui import main_window
     from splytnyt.core.model import Worklist, WorklistItem
     wl=Worklist(name='Exact release',provider='MusicBrainz',items=[WorklistItem(title='Song',duration_hint=120)])
+    prefilled = {}
     dialog=SimpleNamespace(exec=lambda:1,worklist=lambda:wl,
-                           artist_edit=SimpleNamespace(text=lambda:'Sui Generis'))
+                           artist_edit=SimpleNamespace(text=lambda:'Sui Generis', setText=lambda text:prefilled.update(artist=text)),
+                           title_edit=SimpleNamespace(setText=lambda text:prefilled.update(album=text)))
     factory=lambda *args:dialog
     factory.Accepted=1
     monkeypatch.setattr(main_window,'ProviderLookupDialog',factory)
     outcomes=[]
-    window=SimpleNamespace(session=SimpleNamespace(project=SimpleNamespace(sources=[object()])),
+    window=SimpleNamespace(session=SimpleNamespace(project=SimpleNamespace(sources=[object()], metadata=SimpleNamespace(artist='Sui Generis', album='Vida'))),
                            run_smart_split=lambda identification:outcomes.append(identification))
     main_window.MainWindow.lookup_album(window)
+    assert prefilled == {'artist': 'Sui Generis', 'album': 'Vida'}
     assert outcomes[0].worklist is wl
     assert outcomes[0].artist=='Sui Generis'
     assert outcomes[0].title=='Exact release'

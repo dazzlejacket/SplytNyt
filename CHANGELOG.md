@@ -5,6 +5,28 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3-beta] — 2026-11-30
+
+### Fixed
+
+- Album and concert Search now start their background worker instead of staying
+  disabled indefinitely before a request is sent.
+- Lookup cancellation keeps active requests alive safely and ignores late results;
+  navigation cannot start overlapping requests.
+- Switching album editions runs off the UI thread and preserves the previous
+  selection if the lookup fails.
+- Tracklist edits preserve vinyl sides and concert sets after rows are removed,
+  and retain fractional track durations.
+- Back returns to the edition picker; empty tracklists cannot be applied.
+- Application and installer versions now identify the current build correctly.
+
+### Changed
+
+- Added a lookup activity indicator, Enter-to-search, initial match selection,
+  project metadata prefilling, and a Find album action in the recording banner.
+- MusicBrainz requests use a shorter timeout and one retry to return control sooner
+  when the service is unavailable.
+
 ## [0.1.0-beta] — 2026-11-21
 
 First public beta.

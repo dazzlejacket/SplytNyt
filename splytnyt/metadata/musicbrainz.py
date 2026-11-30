@@ -43,6 +43,8 @@ class MusicBrainzProvider:
             MUSICBRAINZ,
             cache_dir=cache_dir if cache_dir is not None else default_cache_dir(),
             min_interval=MINIMUM_INTERVAL,
+            timeout=10.0,
+            max_retries=1,
         )
 
     def test_connection(self) -> tuple[bool, str]:

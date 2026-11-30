@@ -17,6 +17,7 @@ from typing import Optional
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QDialog,
     QFormLayout,
     QHBoxLayout,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QProgressBar,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -56,6 +58,9 @@ class _Worker(QThread):
     def __init__(self, function, parent=None) -> None:
         super().__init__(parent)
         self._function = function
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.wait)
 
     def run(self) -> None:
         try:
@@ -85,6 +90,7 @@ class ProviderLookupDialog(QDialog):
         self._selected_performance: Optional[PerformanceCandidate] = None
         self._tracks: list[TrackCandidate] = []
         self._worker: Optional[_Worker] = None
+        self._closing = False
         self._pending_step = "matches"
 
         self._build_ui()
@@ -107,6 +113,11 @@ class ProviderLookupDialog(QDialog):
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
+        self.lookup_progress = QProgressBar()
+        self.lookup_progress.setRange(0, 0)
+        self.lookup_progress.setTextVisible(False)
+        self.lookup_progress.hide()
+        layout.addWidget(self.lookup_progress)
 
         buttons = QHBoxLayout()
         self.back_button = QPushButton("Back")
@@ -176,6 +187,9 @@ class ProviderLookupDialog(QDialog):
         self.search_button = QPushButton("Search")
         self.search_button.setProperty("primary", True)
         self.search_button.clicked.connect(self._start_search)
+        self.artist_edit.returnPressed.connect(self._start_search)
+        if self.mode == ALBUM:
+            self.title_edit.returnPressed.connect(self._start_search)
         row.addWidget(self.search_button)
         row.addStretch(1)
         layout.addLayout(row)
@@ -294,10 +308,19 @@ class ProviderLookupDialog(QDialog):
             self.stack.setCurrentIndex(1)
             self.back_button.setEnabled(True)
         elif index == 3:
-            self.stack.setCurrentIndex(1 if self.mode == ALBUM else 0)
+            self.stack.setCurrentIndex(2 if self.mode == ALBUM else 1)
             self.back_button.setEnabled(True)
+        self.use_button.setEnabled(False)
+        self.status_label.clear()
 
     def _start_search(self) -> None:
+        if self._worker is not None:
+            return
+        if not self.artist_edit.text().strip() and (
+            self.mode != ALBUM or not self.title_edit.text().strip()
+        ):
+            self.status_label.setText("Type an artist or an album title to search for." if self.mode == ALBUM else "Type an artist to search for.")
+            return
         self.status_label.setText("Asking the provider...")
         self.search_button.setEnabled(False)
         try:
@@ -307,7 +330,7 @@ class ProviderLookupDialog(QDialog):
                 provider = MusicBrainzProvider()
                 artist = self.artist_edit.text()
                 title = self.title_edit.text()
-                self._start_worker(lambda: provider.search_albums(artist, title))
+                self._start_worker(lambda: provider.search_albums(artist, title), "matches")
             else:
                 from ..metadata.setlistfm import SetlistFmProvider
 
@@ -316,25 +339,53 @@ class ProviderLookupDialog(QDialog):
                 date = self.date_edit.text()
                 venue = self.venue_edit.text()
                 self._start_worker(
-                    lambda: provider.search_concerts(artist=artist, date=date, venue=venue)
+                    lambda: provider.search_concerts(artist=artist, date=date, venue=venue), "matches"
                 )
         except ProviderError as exc:
             self.status_label.setText(str(exc))
             self.search_button.setEnabled(True)
 
     def _start_worker(self, function, step: str) -> None:
+        if self._worker is not None:
+            return
         self._pending_step = step
-        worker = _Worker(function, self)
+        # A cancelled dialog must not destroy a running QThread. Keep the
+        # worker alive under the application until its bounded request ends.
+        worker = _Worker(function, QApplication.instance())
         worker.finished_ok.connect(self._on_search_done)
         worker.failed.connect(self._on_search_failed)
+        worker.finished.connect(self._on_worker_finished)
+        worker.finished.connect(worker.deleteLater)
         self._worker = worker
+        self.lookup_progress.show()
+        self.stack.setEnabled(False)
+        self.back_button.setEnabled(False)
+        self.use_button.setEnabled(False)
         worker.start()
 
+    def _on_worker_finished(self) -> None:
+        self._worker = None
+        self.lookup_progress.hide()
+        if self._closing:
+            return
+        self.stack.setEnabled(True)
+        self.search_button.setEnabled(True)
+        self.back_button.setEnabled(self.stack.currentIndex() > 0)
+        self.use_button.setEnabled(self.stack.currentIndex() == 3 and self.track_table.rowCount() > 0)
+
+    def reject(self) -> None:
+        self._closing = True
+        super().reject()
+
     def _on_search_failed(self, message: str) -> None:
+        if self._closing:
+            return
         self.search_button.setEnabled(True)
         self.status_label.setText(message)
 
     def _on_search_done(self, results) -> None:
+        if self._closing:
+            return
         self.search_button.setEnabled(True)
         self.status_label.setText("")
         if self._pending_step == "editions":
@@ -383,6 +434,7 @@ class ProviderLookupDialog(QDialog):
                 )
                 return
         self.stack.setCurrentIndex(1)
+        self.matches_list.setCurrentRow(0)
         self.back_button.setEnabled(True)
 
     def _choose_match(self) -> None:
@@ -427,6 +479,7 @@ class ProviderLookupDialog(QDialog):
             self.status_label.setText("That album has no editions listed.")
             return
         self.stack.setCurrentIndex(2)
+        self.editions_list.setCurrentRow(0)
         self.back_button.setEnabled(True)
 
     def _choose_edition(self) -> None:
@@ -449,6 +502,9 @@ class ProviderLookupDialog(QDialog):
         self.track_table.setRowCount(0)
         for track in self._tracks:
             self._append_row(track.title, track.duration_seconds, track.notes)
+            self.track_table.item(self.track_table.rowCount() - 1, 0).setData(
+                Qt.UserRole, track.set_number or track.side
+            )
         if self.mode == ALBUM and self._selected_release is not None:
             self.tracklist_heading.setText(
                 f"The track list of {self._selected_release.title}"
@@ -459,7 +515,9 @@ class ProviderLookupDialog(QDialog):
             )
         self.stack.setCurrentIndex(3)
         self.back_button.setEnabled(True)
-        self.use_button.setEnabled(True)
+        self.use_button.setEnabled(bool(self._tracks))
+        if not self._tracks:
+            self.status_label.setText("This edition has no tracks listed. Go Back and choose another edition, or add songs manually.")
 
     # ------------------------------------------------------------------
     def _append_row(self, title: str, duration: float, notes: str) -> None:
@@ -470,13 +528,14 @@ class ProviderLookupDialog(QDialog):
         self.track_table.setItem(row, 0, number)
         self.track_table.setItem(row, 1, QTableWidgetItem(title))
         length = QTableWidgetItem(
-            f"{int(duration // 60)}:{int(duration % 60):02d}" if duration > 0 else ""
+            (f"{int(duration // 60)}:{duration % 60:06.3f}".rstrip("0").rstrip(".")) if duration > 0 else ""
         )
         self.track_table.setItem(row, 2, length)
         self.track_table.setItem(row, 3, QTableWidgetItem(notes))
 
     def _add_row(self) -> None:
         self._append_row("", 0.0, "")
+        self.use_button.setEnabled(True)
 
     def _remove_row(self) -> None:
         rows = sorted({index.row() for index in self.track_table.selectedIndexes()}, reverse=True)
@@ -486,6 +545,7 @@ class ProviderLookupDialog(QDialog):
             item = self.track_table.item(row, 0)
             if item is not None:
                 item.setText(str(row + 1))
+        self.use_button.setEnabled(self.track_table.rowCount() > 0)
 
     # ------------------------------------------------------------------
     def worklist(self) -> Optional[Worklist]:
@@ -509,10 +569,7 @@ class ProviderLookupDialog(QDialog):
                 WorklistItem(
                     title=title,
                     duration_hint=duration,
-                    set_number=(
-                        (self._tracks[row].set_number or self._tracks[row].side)
-                        if row < len(self._tracks) else ""
-                    ),
+                    set_number=self.track_table.item(row, 0).data(Qt.UserRole) or "",
                     notes=(notes_item.text() if notes_item else "").strip(),
                     position=len(items) + 1,
                 )

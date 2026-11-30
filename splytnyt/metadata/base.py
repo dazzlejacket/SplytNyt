@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
+from .. import __version__
 from . import ProviderError, ProviderRateLimited, ProviderUnavailable
 
 #: How long a cached answer stays fresh, in seconds.
@@ -24,7 +25,7 @@ CACHE_TTL_SECONDS = 7 * 24 * 3600
 #: The User-Agent sent with every request. MusicBrainz asks for an agent
 #: that identifies the application and gives a way to get in touch; set
 #: ``SPLYTNYT_CONTACT`` to add your own contact details.
-DEFAULT_USER_AGENT = "SplytNyt/2.0 (local-first audio splitter)"
+DEFAULT_USER_AGENT = f"SplytNyt/{__version__} (https://github.com/dazzlejacket/SplytNyt)"
 
 #: Where the cache lives, relative to the application data directory.
 CACHE_DIRECTORY = "metadata-cache"
@@ -104,6 +105,8 @@ class HttpClient:
                     continue
                 if exc.code in (429, 503):
                     raise ProviderRateLimited(
+                        f"{self.provider} is temporarily busy. Try again in a moment."
+                        if exc.code == 503 else
                         f"{self.provider} asked for a slower request rate. Try again in a moment."
                     ) from exc
                 if exc.code == 403:

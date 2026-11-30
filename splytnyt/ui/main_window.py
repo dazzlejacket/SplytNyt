@@ -81,7 +81,7 @@ from .dialogs import (
     SourcesDialog,
     TracklistDialog,
 )
-from .providers import ProviderLookupDialog
+from .providers import ProviderLookupDialog, _Worker
 from .settings_dialog import MusicServicesDialog
 from .track_table import TrackTable
 from .waveform import WaveformView
@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
         self._selected_track_id = ""
         self._sidebar_visible = True
         self._last_identification = None
+        self._release_worker = None
         self._auto_smart_split_after_peaks = False
 
         self.setAcceptDrops(True)
@@ -359,12 +360,18 @@ class MainWindow(QMainWindow):
             "Switch back to audio-only boundary detection (Ctrl+Z also undoes smart split)"
         )
         self.revert_metadata_button.clicked.connect(self._revert_to_audio_only)
-        layout.addWidget(self.revert_metadata_button)
+        layout.addWidget(self.revert_metadata_button, 0)
+
+        self.lookup_metadata_button = QPushButton("Find album...", self)
+        self.lookup_metadata_button.setToolTip("Search MusicBrainz using an artist and album title")
+        self.lookup_metadata_button.clicked.connect(self.lookup_album)
+        layout.addWidget(self.lookup_metadata_button, 0)
 
         self.services_button = QPushButton("Services...", self)
         self.services_button.setToolTip("Configure Music Services (AcoustID, setlist.fm, MusicBrainz, LRCLIB)")
         self.services_button.clicked.connect(self.open_music_services)
-        layout.addWidget(self.services_button)
+        layout.addWidget(self.services_button, 0)
+        layout.addStretch(1)
 
         close_btn = QToolButton(self)
         close_btn.setText("×")
@@ -2186,6 +2193,8 @@ class MainWindow(QMainWindow):
         self.smart_banner.setVisible(True)
 
     def _on_release_candidate_changed(self, index: int) -> None:
+        if self._release_worker is not None:
+            return
         ident = self._last_identification
         if ident is None or index < 0 or index >= len(ident.candidates):
             return
@@ -2194,17 +2203,35 @@ class MainWindow(QMainWindow):
         from ..metadata.identify import load_candidate_worklist
 
         cand = ident.candidates[index]
-        ident.selected_index = index
-        ident.subtitle = cand.detail
         self.session.status(f"Loading release '{cand.label}'...")
-        try:
-            wl = load_candidate_worklist(cand)
-        except Exception as exc:
-            QMessageBox.warning(self, "Release lookup", str(exc))
-            return
-        if wl is not None:
-            ident.worklist = wl
-            self.run_smart_split(identification=ident)
+        from PySide6.QtWidgets import QApplication
+
+        worker = _Worker(lambda: load_candidate_worklist(cand), QApplication.instance())
+        self._release_worker = worker
+        self.release_combo.setEnabled(False)
+
+        def done(wl):
+            if self._last_identification is ident and wl is not None:
+                ident.selected_index = index
+                ident.subtitle = cand.detail
+                ident.worklist = wl
+                self.run_smart_split(identification=ident)
+
+        def failed(message):
+            self.session.status(f"Release lookup failed: {message}")
+            self.release_combo.blockSignals(True)
+            self.release_combo.setCurrentIndex(ident.selected_index)
+            self.release_combo.blockSignals(False)
+
+        def finished():
+            self._release_worker = None
+            self.release_combo.setEnabled(True)
+
+        worker.finished_ok.connect(done)
+        worker.failed.connect(failed)
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     def _revert_to_audio_only(self) -> None:
         """Revert metadata-assisted split to plain audio-only boundary detection."""
@@ -2458,6 +2485,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def lookup_album(self) -> None:
         dialog = ProviderLookupDialog("album", self)
+        metadata = self.session.project.metadata
+        dialog.artist_edit.setText(metadata.artist)
+        dialog.title_edit.setText(metadata.album)
         if dialog.exec() != ProviderLookupDialog.Accepted:
             return
         worklist = dialog.worklist()

@@ -13,5 +13,5 @@ Import order inside the package is strictly layered: ``core`` imports nothing
 from the layers above it.
 """
 
-__version__ = "0.1.0-beta"
+__version__ = "0.2.3-beta"
 APP_NAME = "SplytNyt"

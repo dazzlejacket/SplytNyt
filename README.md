@@ -13,7 +13,7 @@ account, no subscription and no paid service.
 
 ![The SplytNyt review window](docs/screenshot.png)
 
-> **Status: public beta (v0.1.0-beta).** The application works and is tested,
+> **Status: public beta (v0.2.3-beta).** The application works and is tested,
 > but automatic detection is not perfect. Please read
 > [What this beta does not do](#what-this-beta-does-not-do) before you rely on
 > it for a long evening's work.
@@ -58,27 +58,25 @@ never writes over a source recording, even when the output folder contains it.
 
 ### Windows (recommended)
 
-Download the installer from the
-[Releases page](https://github.com/dazzlejacket/SplytNyt/releases) — for this
-beta that is
-[`SplytNyt-0.1.0-beta-setup.exe`](https://github.com/dazzlejacket/SplytNyt/releases/download/v0.1.0-beta/SplytNyt-0.1.0-beta-setup.exe)
-— run it and follow the prompts.
+Download `SplytNyt-windows-x64.zip` from the
+[Releases page](https://github.com/dazzlejacket/SplytNyt/releases), extract the
+whole folder, and open `SplytNyt.exe` inside it. Keep `_internal` next to the
+executable. macOS builds are also available on the Releases page.
 
-The installer is per-user by default: no administrator rights are required, and
-it can be removed from *Settings → Apps → Installed apps*.
+The portable Windows build needs no installation or administrator rights.
 
 **You do not need Python, and you never need to open a command line.**
 
 SplytNyt is a 64-bit Windows application and needs Windows 10 or newer.
 
-A `checksums.sha256` file sits beside the installer. To check what you
+A `.sha256` file sits beside each release archive. To check what you
 downloaded:
 
 ```powershell
-Get-FileHash .\SplytNyt-0.1.0-beta-setup.exe -Algorithm SHA256
+Get-FileHash .\SplytNyt-windows-x64.zip -Algorithm SHA256
 ```
 
-The installer is not code-signed, so Windows SmartScreen may warn about it the
+The application is not code-signed, so Windows SmartScreen may warn about it the
 first time. Choose *More info → Run anyway* if you trust the download, or
 verify the checksum above first.
 
