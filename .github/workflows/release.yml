@@ -24,7 +24,7 @@ jobs:
         include:
           - os: windows-latest
             label: Windows x64
-            artifact: SplytNyt-windows-x64.zip
+            artifact: SplytNyt-windows-x64-setup.exe
           - os: macos-latest
             label: macOS Apple Silicon
             artifact: SplytNyt-macos-arm64.zip
@@ -50,11 +50,14 @@ jobs:
         run: |
           python -m PyInstaller --noconfirm --distpath dist --workpath .build_work scripts/splytnyt.spec
 
-      - name: Package Windows zip
+      - name: Build Windows setup installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/SplytNyt -DestinationPath ${{ matrix.artifact }} -Force
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          python scripts/build_installer.py --output-dir . --filename SplytNyt-windows-x64-setup
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
 
       - name: Package macOS app zip
         if: runner.os == 'macOS'

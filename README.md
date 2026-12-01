@@ -58,22 +58,24 @@ never writes over a source recording, even when the output folder contains it.
 
 ### Windows (recommended)
 
-Download `SplytNyt-windows-x64.zip` from the
-[Releases page](https://github.com/dazzlejacket/SplytNyt/releases), extract the
-whole folder, and open `SplytNyt.exe` inside it. Keep `_internal` next to the
-executable. macOS builds are also available on the Releases page.
+Download the Windows **setup .exe** from the
+[Releases page](https://github.com/dazzlejacket/SplytNyt/releases), run it, and
+follow the installation wizard. Setup installs the application and all its
+runtime files, adds a Start menu shortcut, and offers a desktop shortcut.
+You do not need to extract a folder or manage `_internal` yourself.
 
-The portable Windows build needs no installation or administrator rights.
+The installer is per-user and needs no administrator rights. Remove it from
+Windows Settings → Apps; your projects and settings are kept.
 
 **You do not need Python, and you never need to open a command line.**
 
 SplytNyt is a 64-bit Windows application and needs Windows 10 or newer.
 
-A `.sha256` file sits beside each release archive. To check what you
+A `.sha256` file sits beside each release download. To check what you
 downloaded:
 
 ```powershell
-Get-FileHash .\SplytNyt-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\SplytNyt-windows-x64-setup.exe -Algorithm SHA256
 ```
 
 The application is not code-signed, so Windows SmartScreen may warn about it the

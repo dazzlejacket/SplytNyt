@@ -12,9 +12,18 @@
 #define AppVersion "0.2.4-beta"
 #define AppPublisher "dazzlejacket"
 #define AppExeName "SplytNyt.exe"
+#ifndef AppSourceDir
+  #define AppSourceDir "..\..\dist\SplytNyt"
+#endif
+#ifndef SetupAppId
+  #define SetupAppId "{{7C5A1E4B-9F3D-4A62-8C1E-5D7A9B2F3E61}"
+#endif
+#if !FileExists(AddBackslash(AppSourceDir) + AppExeName)
+  #error The application build is missing. Build SplytNyt first or pass /DAppSourceDir=...
+#endif
 
 [Setup]
-AppId={{7C5A1E4B-9F3D-4A62-8C1E-5D7A9B2F3E61}
+AppId={#SetupAppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -28,13 +37,14 @@ DefaultGroupName={#AppName}
 UninstallDisplayName={#AppName} {#AppVersion}
 OutputBaseFilename=SplytNyt-{#AppVersion}-setup
 OutputDir=..\..\release
-Compression=lzma2/ultra64
+Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 ; Per-user install: no elevation, no admin rights, no machine-wide changes.
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
 DisableProgramGroupPage=yes
 SetupLogging=yes
 VersionInfoVersion=0.2.4.0
@@ -54,7 +64,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 ; The frozen application and everything it needs.
-Source: "..\..\dist\SplytNyt\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Licence texts for the bundled components, including the LGPL ones.
 Source: "..\..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -84,27 +94,4 @@ begin
   end;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  DataDir: String;
-begin
-  if CurUninstallStep = usPostUninstall then
-  begin
-    { The user's own settings, projects, downloaded models and the optional
-      ShazamIO engine live in %USERPROFILE%\.splytnyt. They are the user's
-      data, not ours, so they are left alone on purpose. }
-    DataDir := ExpandConstant('{userappdata}\.splytnyt');
-    if DirExists(DataDir) then
-    begin
-      if MsgBox(
-        'SplytNyt has been removed.' + #13#10 + #13#10 +
-        'Your settings, projects, downloaded models and the optional ShazamIO ' +
-        'engine are still in:' + #13#10 + #13#10 + DataDir + #13#10 + #13#10 +
-        'Do you want to delete that folder as well?',
-        mbConfirmation, MB_YESNO) = IDYES then
-      begin
-        DelTree(DataDir, True, True, True);
-      end;
-    end;
-  end;
-end;
+{ Uninstall removes application files only. User projects and settings are kept. }

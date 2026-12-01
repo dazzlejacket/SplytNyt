@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A Windows setup executable that installs runtime files, Start menu and optional
+  desktop shortcuts, and an uninstaller without requiring administrator rights.
+- A dedicated installer build command and isolated verification identity.
+
 - Free Apple iTunes album search and complete catalog tracklists, with no account,
   subscription, or API key required.
 - An album lookup Source selector: Apple iTunes (default) or MusicBrainz. Apple
@@ -17,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   eleven songs, accented titles, track order, durations, and provider provenance.
 
 ### Changed
+
+- Windows release packaging now produces a setup executable instead of a portable
+  ZIP. Uninstall keeps user projects, exports, settings, and models.
 
 - Album lookup labels now describe both sources. The source explanation makes
   clear that Apple's digital catalog does not supply vinyl sides or pressings.
