@@ -28,9 +28,10 @@ from dataclasses import dataclass, field
 
 #: The name shown in the interface for each provider.
 MUSICBRAINZ = "MusicBrainz"
+ITUNES = "Apple iTunes"
 SETLISTFM = "setlist.fm"
 
-PROVIDER_NAMES = (MUSICBRAINZ, SETLISTFM)
+PROVIDER_NAMES = (MUSICBRAINZ, ITUNES, SETLISTFM)
 
 
 class ProviderError(RuntimeError):

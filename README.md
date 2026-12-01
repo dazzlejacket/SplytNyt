@@ -13,7 +13,7 @@ account, no subscription and no paid service.
 
 ![The SplytNyt review window](docs/screenshot.png)
 
-> **Status: public beta (v0.2.3-beta).** The application works and is tested,
+> **Status: public beta (v0.2.4-beta).** The application works and is tested,
 > but automatic detection is not perfect. Please read
 > [What this beta does not do](#what-this-beta-does-not-do) before you rely on
 > it for a long evening's work.
@@ -155,7 +155,8 @@ Identification is optional in every direction: SplytNyt works without any of it.
 
 | Provider | Needs a key? | Notes |
 |---|---|---|
-| **MusicBrainz** | no | Album and release lookup. |
+| **Apple iTunes** | no | Free digital album search and tracklists. Choose it in Analyse → Look up an album → Source; no Apple account or subscription is needed. Digital editions do not identify vinyl sides or pressings. |
+| **MusicBrainz** | no | Album and physical release lookup. Choose it from the same Source menu. |
 | **AcoustID** | no | Chromaprint fingerprinting of the audio itself. Needs `ffmpeg` (with the `chromaprint` muxer) or `fpcalc` on your `PATH`. |
 | **LRCLIB** | no | Synchronised lyrics, used as matching evidence. |
 | **setlist.fm** | **yes — your key** | Concert lookup: the songs, the sets, the encores and the artist's own notes. |

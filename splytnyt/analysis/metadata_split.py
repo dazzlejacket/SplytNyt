@@ -380,7 +380,7 @@ def split_album_with_metadata(
     progress: ProgressCallback = None,
     cancel: CancelCallback = None,
 ) -> MetadataSplitOutcome:
-    """Use MusicBrainz tracklist + cumulative durations as priors, refined by audio."""
+    """Use the chosen album tracklist and durations as priors, refined by audio."""
     started = time.time()
     outcome = MetadataSplitOutcome(identification=identification)
     worklist = identification.worklist
@@ -390,6 +390,7 @@ def split_album_with_metadata(
         return outcome
 
     items = list(worklist.items)
+    source_name = worklist.provider or identification.provider or "Album metadata"
     durs = [float(item.duration_hint or 0.0) for item in items]
     if sum(durs) <= 0.0:
         outcome.notes.append("Album worklist has no track durations; cannot estimate cumulative positions.")
@@ -679,7 +680,7 @@ def split_album_with_metadata(
             "trans_start": t_s,
             "trans_end": t_e,
             "reason": (
-                f"MusicBrainz expected ~{exp_s:.1f}s; refined {shift_s:+.1f}s to "
+                f"{source_name} expected ~{exp_s:.1f}s; refined {shift_s:+.1f}s to "
                 f"{refined_s:.1f}s using {ev_desc}."
             ),
         })
@@ -733,7 +734,7 @@ def split_album_with_metadata(
         reasons = []
         if meta.get("reason"):
             reasons.append(meta["reason"])
-        reasons.append(f"MusicBrainz: #{item.position} {item.title} (published {item.duration_hint:.0f}s)")
+        reasons.append(f"{source_name}: #{item.position} {item.title} (published {item.duration_hint:.0f}s)")
 
         rec = rec_by_idx.get(idx)
         rec_artist = ""

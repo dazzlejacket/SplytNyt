@@ -18,6 +18,7 @@ from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QDialog,
     QFormLayout,
     QHBoxLayout,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
 from ..core.model import Worklist, WorklistItem, now_iso
 from ..metadata import (
     MUSICBRAINZ,
+    ITUNES,
     SETLISTFM,
     PerformanceCandidate,
     ProviderError,
@@ -78,7 +80,7 @@ class ProviderLookupDialog(QDialog):
         super().__init__(parent)
         self.mode = mode
         self.setWindowTitle(
-            "Look up an album on MusicBrainz" if mode == ALBUM
+            "Look up an album" if mode == ALBUM
             else "Look up a concert on setlist.fm"
         )
         self.resize(760, 620)
@@ -165,6 +167,10 @@ class ProviderLookupDialog(QDialog):
 
         form = QFormLayout()
         if self.mode == ALBUM:
+            self.source_combo = QComboBox()
+            self.source_combo.addItem("Apple iTunes — free, no key", ITUNES)
+            self.source_combo.addItem("MusicBrainz — free, no key", MUSICBRAINZ)
+            form.addRow("Source", self.source_combo)
             self.artist_edit = QLineEdit()
             self.artist_edit.setPlaceholderText("Artist")
             self.title_edit = QLineEdit()
@@ -182,6 +188,14 @@ class ProviderLookupDialog(QDialog):
             form.addRow("Date", self.date_edit)
             form.addRow("Venue", self.venue_edit)
         layout.addLayout(form)
+
+        if self.mode == ALBUM:
+            self.source_note = QLabel()
+            self.source_note.setWordWrap(True)
+            self.source_note.setProperty("hint", True)
+            layout.addWidget(self.source_note)
+            self.source_combo.currentIndexChanged.connect(self._source_changed)
+            self._source_changed()
 
         row = QHBoxLayout()
         self.search_button = QPushButton("Search")
@@ -308,7 +322,9 @@ class ProviderLookupDialog(QDialog):
             self.stack.setCurrentIndex(1)
             self.back_button.setEnabled(True)
         elif index == 3:
-            self.stack.setCurrentIndex(2 if self.mode == ALBUM else 1)
+            self.stack.setCurrentIndex(
+                2 if self.mode == ALBUM and self.source_combo.currentData() == MUSICBRAINZ else 1
+            )
             self.back_button.setEnabled(True)
         self.use_button.setEnabled(False)
         self.status_label.clear()
@@ -325,9 +341,8 @@ class ProviderLookupDialog(QDialog):
         self.search_button.setEnabled(False)
         try:
             if self.mode == ALBUM:
-                from ..metadata.musicbrainz import MusicBrainzProvider
-
-                provider = MusicBrainzProvider()
+                provider = self._album_provider()
+                self._selected_release = None
                 artist = self.artist_edit.text()
                 title = self.title_edit.text()
                 self._start_worker(lambda: provider.search_albums(artist, title), "matches")
@@ -344,6 +359,28 @@ class ProviderLookupDialog(QDialog):
         except ProviderError as exc:
             self.status_label.setText(str(exc))
             self.search_button.setEnabled(True)
+
+    def _source_changed(self) -> None:
+        self.source_note.setText(
+            "Apple lists digital editions. Compare the songs and order with your vinyl; vinyl sides are not supplied."
+            if self.source_combo.currentData() == ITUNES else
+            "MusicBrainz lists physical and digital editions, including vinyl sides when available."
+        )
+        self._groups = []
+        self._releases = []
+        self._selected_release = None
+        self._tracks = []
+        if hasattr(self, "track_table"):
+            self.track_table.setRowCount(0)
+        if hasattr(self, "status_label"):
+            self.status_label.clear()
+
+    def _album_provider(self):
+        if self.source_combo.currentData() == ITUNES:
+            from ..metadata.itunes import ITunesProvider
+            return ITunesProvider()
+        from ..metadata.musicbrainz import MusicBrainzProvider
+        return MusicBrainzProvider()
 
     def _start_worker(self, function, step: str) -> None:
         if self._worker is not None:
@@ -444,6 +481,12 @@ class ProviderLookupDialog(QDialog):
             return
         identifier = item.data(Qt.UserRole)
         if self.mode == ALBUM:
+            if self.source_combo.currentData() == ITUNES:
+                self._selected_release = next(group for group in self._groups if group.provider_id == identifier)
+                self.status_label.setText("Loading songs from Apple iTunes...")
+                provider = self._album_provider()
+                self._start_worker(lambda: provider.release_tracks(identifier), "tracks")
+                return
             self.status_label.setText("Asking for the editions...")
             from ..metadata.musicbrainz import MusicBrainzProvider
 
@@ -506,6 +549,7 @@ class ProviderLookupDialog(QDialog):
                 Qt.UserRole, track.set_number or track.side
             )
         if self.mode == ALBUM and self._selected_release is not None:
+            self.artist_edit.setText(self._selected_release.artist or self.artist_edit.text())
             self.tracklist_heading.setText(
                 f"The track list of {self._selected_release.title}"
             )
@@ -577,7 +621,7 @@ class ProviderLookupDialog(QDialog):
         if not items:
             return None
 
-        provider = MUSICBRAINZ if self.mode == ALBUM else SETLISTFM
+        provider = self.source_combo.currentData() if self.mode == ALBUM else SETLISTFM
         name = "Album" if self.mode == ALBUM else "Concert"
         provider_id = ""
         if self._selected_release is not None:
@@ -595,6 +639,6 @@ class ProviderLookupDialog(QDialog):
             fetched_at=now_iso(),
             mode="album" if self.mode == ALBUM else "concert",
             notes="Fetched from "
-            + ("MusicBrainz" if self.mode == ALBUM else "setlist.fm")
+            + provider
             + ". The lengths are evidence, not cutting instructions.",
         )

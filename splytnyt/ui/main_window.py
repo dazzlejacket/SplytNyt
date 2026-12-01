@@ -363,7 +363,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.revert_metadata_button, 0)
 
         self.lookup_metadata_button = QPushButton("Find album...", self)
-        self.lookup_metadata_button.setToolTip("Search MusicBrainz using an artist and album title")
+        self.lookup_metadata_button.setToolTip("Find an album using Apple iTunes or MusicBrainz")
         self.lookup_metadata_button.clicked.connect(self.lookup_album)
         layout.addWidget(self.lookup_metadata_button, 0)
 
@@ -818,7 +818,7 @@ class MainWindow(QMainWindow):
         self._action(analyse_menu, "Paste &tracklist...", "Ctrl+T", self.paste_tracklist)
         self._action(analyse_menu, "&Align with the tracklist", "Ctrl+L", self.align_with_tracklist)
         analyse_menu.addSeparator()
-        self._action(analyse_menu, "&Look up an album (MusicBrainz)...", None, self.lookup_album)
+        self._action(analyse_menu, "&Look up an album...", None, self.lookup_album)
         self._action(analyse_menu, "Look up a &concert (setlist.fm)...", None, self.lookup_concert)
 
         review_menu = menubar.addMenu("&Review")

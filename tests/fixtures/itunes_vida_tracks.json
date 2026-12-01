@@ -1,0 +1,143 @@
+{
+  "resultCount": 12,
+  "results": [
+    {
+      "wrapperType": "collection",
+      "collectionId": 321615255,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida"
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615277,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Canción Para Mi Muerte",
+      "discNumber": 1,
+      "trackNumber": 1,
+      "trackTimeMillis": 215868
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615281,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Necesito",
+      "discNumber": 1,
+      "trackNumber": 2,
+      "trackTimeMillis": 133894
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615282,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Dime Quién Me Lo Robó",
+      "discNumber": 1,
+      "trackNumber": 3,
+      "trackTimeMillis": 388672
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615283,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Estación",
+      "discNumber": 1,
+      "trackNumber": 4,
+      "trackTimeMillis": 90924
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615284,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Toma Dos Blues",
+      "discNumber": 1,
+      "trackNumber": 5,
+      "trackTimeMillis": 213027
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615286,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Natalio Ruiz, el Hombrecito del Sombrero Gris",
+      "discNumber": 1,
+      "trackNumber": 6,
+      "trackTimeMillis": 223760
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615287,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Mariel y el Capitán",
+      "discNumber": 1,
+      "trackNumber": 7,
+      "trackTimeMillis": 163586
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615288,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Amigo Vuelve a Casa Pronto",
+      "discNumber": 1,
+      "trackNumber": 8,
+      "trackTimeMillis": 205605
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615289,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Quizás, Porque",
+      "discNumber": 1,
+      "trackNumber": 9,
+      "trackTimeMillis": 132943
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615295,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Cuando Comenzamos a Nacer",
+      "discNumber": 1,
+      "trackNumber": 10,
+      "trackTimeMillis": 163130
+    },
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "collectionId": 321615255,
+      "trackId": 321615300,
+      "artistName": "Sui Generis",
+      "collectionName": "Vida",
+      "trackName": "Pos Ludio",
+      "discNumber": 1,
+      "trackNumber": 11,
+      "trackTimeMillis": 65695
+    }
+  ]
+}

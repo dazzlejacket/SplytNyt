@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
-from splytnyt.metadata import ProviderUnavailable, ReleaseCandidate, TrackCandidate
+from splytnyt.metadata import ITUNES, MUSICBRAINZ, ProviderUnavailable, ReleaseCandidate, TrackCandidate
 from splytnyt.metadata.musicbrainz import MusicBrainzProvider
 from splytnyt.ui.providers import ALBUM, CONCERT, ProviderLookupDialog
 
@@ -33,6 +33,7 @@ def test_album_search_buttons_reach_an_editable_tracklist(monkeypatch):
         TrackCandidate(title="Amigo, vuelve a casa pronto", duration_seconds=210, position=2, side="B"),
     ])
     dialog = ProviderLookupDialog(ALBUM)
+    dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(MUSICBRAINZ))
     dialog.artist_edit.setText("Sui Generis")
     dialog.title_edit.setText("Vida")
     dialog.search_button.click()
@@ -61,6 +62,7 @@ def test_failed_search_can_be_retried(monkeypatch):
         raise ProviderUnavailable("MusicBrainz did not answer in time.")
     monkeypatch.setattr(MusicBrainzProvider, "search_albums", fail)
     dialog = ProviderLookupDialog()
+    dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(MUSICBRAINZ))
     dialog.artist_edit.setText("Sui Generis")
     dialog.search_button.click()
     wait_for_lookup(dialog)
@@ -105,6 +107,7 @@ def test_cancel_during_request_keeps_worker_alive_and_ignores_late_result(monkey
         return [release("group")]
     monkeypatch.setattr(MusicBrainzProvider, "search_albums", slow_search)
     dialog = ProviderLookupDialog()
+    dialog.source_combo.setCurrentIndex(dialog.source_combo.findData(MUSICBRAINZ))
     dialog.artist_edit.setText("Sui Generis")
     dialog.search_button.click()
     worker = dialog._worker

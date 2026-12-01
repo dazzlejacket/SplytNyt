@@ -9,7 +9,7 @@
 ; removed from Settings -> Apps -> Installed apps.
 
 #define AppName "SplytNyt"
-#define AppVersion "0.2.3-beta"
+#define AppVersion "0.2.4-beta"
 #define AppPublisher "dazzlejacket"
 #define AppExeName "SplytNyt.exe"
 
@@ -37,9 +37,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 SetupLogging=yes
-VersionInfoVersion=0.2.3.0
+VersionInfoVersion=0.2.4.0
 VersionInfoProductName={#AppName}
-VersionInfoProductVersion=0.2.3.0
+VersionInfoProductVersion=0.2.4.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} {#AppVersion} installer
 VersionInfoCopyright=Copyright (c) 2026 {#AppPublisher}. MIT licence.

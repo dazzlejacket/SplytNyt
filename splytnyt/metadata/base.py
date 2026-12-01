@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -46,15 +47,17 @@ class RateLimiter:
     def __init__(self, interval: float = 1.0) -> None:
         self.interval = max(0.0, float(interval))
         self._last = 0.0
+        self._lock = threading.Lock()
 
     def wait(self) -> None:
         if self.interval <= 0:
             return
-        now = time.monotonic()
-        remaining = self._last + self.interval - now
-        if remaining > 0:
-            time.sleep(remaining)
-        self._last = time.monotonic()
+        with self._lock:
+            now = time.monotonic()
+            remaining = self._last + self.interval - now
+            if remaining > 0:
+                time.sleep(remaining)
+            self._last = time.monotonic()
 
 
 class HttpClient:

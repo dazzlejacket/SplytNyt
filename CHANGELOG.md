@@ -5,6 +5,23 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4-beta] — 2026-11-30
+
+### Added
+
+- Free Apple iTunes album search and complete catalog tracklists, with no account,
+  subscription, or API key required.
+- An album lookup Source selector: Apple iTunes (default) or MusicBrainz. Apple
+  loads the chosen catalog album directly; MusicBrainz retains its edition picker.
+- Text-only regression fixtures recorded from Sui Generis — Vida, covering all
+  eleven songs, accented titles, track order, durations, and provider provenance.
+
+### Changed
+
+- Album lookup labels now describe both sources. The source explanation makes
+  clear that Apple's digital catalog does not supply vinyl sides or pressings.
+- Apple requests share a thread-safe rate limiter across lookups.
+
 ## [0.2.3-beta] — 2026-11-30
 
 ### Fixed
