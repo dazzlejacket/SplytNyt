@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 import numpy as np
+from ..audio.channels import analysis_mono
 
 #: Analysis chunk length in seconds.
 CHUNK_SECONDS = 30.0
@@ -221,7 +222,7 @@ class AnalysisJob(Job):
                 lvl_read_end = min(total, end + frame_len - hop)
                 signal = reader.read(position, lvl_read_end - position)
                 if signal.size:
-                    mono = signal.mean(axis=1).astype(np.float32, copy=False)
+                    mono = analysis_mono(signal)
                     chunk_lvls = frame_levels(mono, frame_len, hop)
                     expected_hops = max(1, (end - position) // hop)
                     if chunk_lvls.size > expected_hops:
@@ -234,7 +235,7 @@ class AnalysisJob(Job):
                 read_end = min(total, end + overlap_frames)
                 context = reader.read(read_start, read_end - read_start)
                 if context.size:
-                    context_mono = context.mean(axis=1).astype(np.float32, copy=False)
+                    context_mono = analysis_mono(context)
                     shapes = spectral_shapes(context_mono, sample_rate)
                     curve = novelty_curve_from_shapes(shapes)
                     peaks = find_novelty_peaks(
@@ -363,7 +364,7 @@ class AnalysisJob(Job):
             data = reader.read(window_start, window_end - window_start)
             if not data.size:
                 continue
-            mono = data.mean(axis=1).astype(np.float32, copy=False)
+            mono = analysis_mono(data)
 
             next_start = None
             if index + 1 < len(regions):
@@ -486,7 +487,7 @@ class AnalysisJob(Job):
                 data = reader.read(position, length)
                 if data.size == 0:
                     continue
-                mono = data.mean(axis=1).astype(np.float32, copy=False)
+                mono = analysis_mono(data)
                 guess = classify_section(
                     mono,
                     sample_rate,
@@ -833,7 +834,7 @@ class TheaterJob(Job):
                 data = reader.read(start, count)
                 if not data.size:
                     return np.zeros(0, dtype=np.float32)
-                return data.mean(axis=1).astype(np.float32)
+                return analysis_mono(data)
 
             features = compute_frame_features(
                 sample_rate=sample_rate,
@@ -908,7 +909,7 @@ class TheaterJob(Job):
         for offset in offsets:
             data = reader.read(offset, span)
             if data.size:
-                pieces.append(data.mean(axis=1).astype(np.float32))
+                pieces.append(analysis_mono(data))
         if not pieces:
             return None
         sample = np.concatenate(pieces)
@@ -1041,7 +1042,7 @@ class TheaterJob(Job):
             data = reader.read(start, count)
             if not data.size:
                 return np.zeros(0, dtype=np.float32)
-            return data.mean(axis=1).astype(np.float32)
+            return analysis_mono(data)
 
         prepared = resample_stream_to_whisper_rate(fetch, total, sample_rate)
         if not prepared.size:
@@ -1209,7 +1210,7 @@ class RefineJob(Job):
                 data = reader.read(window_start, window_end - window_start)
                 if not data.size:
                     continue
-                mono = data.mean(axis=1).astype(np.float32, copy=False)
+                mono = analysis_mono(data)
 
                 region = type("Region", (), {})()
                 region.start_frame = track.transition_start

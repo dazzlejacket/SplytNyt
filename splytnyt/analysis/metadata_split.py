@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 import numpy as np
+from ..audio.channels import analysis_mono
 
 from ..metadata.identify import IdentificationResult
 from .placement import PlacementChoice, place_cut
@@ -160,7 +161,7 @@ def extract_coarse_features(
         data = reader.read(pos, read_len)
         if data.size == 0:
             break
-        mono = data.mean(axis=1).astype(np.float32, copy=False)
+        mono = analysis_mono(data)
         local_hops = min(n_hops - hop_idx, int(math.ceil(mono.size / float(hop))))
 
         for h in range(local_hops):
@@ -299,7 +300,7 @@ def _refine_cut_frame_fine(
     data = reader.read(w_start, w_end - w_start)
     if data.size == 0:
         return approx_frame, -1, -1.0, -1, -1
-    mono = data.mean(axis=1).astype(np.float32, copy=False)
+    mono = analysis_mono(data)
 
     # 20 ms RMS envelope to locate the quietest valley and the attack right after it
     step = max(1, int(round(0.020 * sample_rate)))

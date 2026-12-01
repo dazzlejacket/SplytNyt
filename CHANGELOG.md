@@ -5,6 +5,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5-beta] — 2026-11-30
+
+### Fixed
+
+- Opposite-polarity stereo channels no longer cancel into silence during split
+  detection and boundary refinement. Analysis uses the strongest channel when
+  the usual downmix loses most channel power; original samples remain unchanged.
+- Added twelve regression cases covering inverted channels, unequal opposing
+  levels, and a missing channel in album-assisted and audio-only splitting.
+
 ## [0.2.4-beta] — 2026-11-30
 
 ### Added

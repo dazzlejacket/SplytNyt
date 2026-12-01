@@ -13,7 +13,7 @@ account, no subscription and no paid service.
 
 ![The SplytNyt review window](docs/screenshot.png)
 
-> **Status: public beta (v0.2.4-beta).** The application works and is tested,
+> **Status: public beta (v0.2.5-beta).** The application works and is tested,
 > but automatic detection is not perfect. Please read
 > [What this beta does not do](#what-this-beta-does-not-do) before you rely on
 > it for a long evening's work.
